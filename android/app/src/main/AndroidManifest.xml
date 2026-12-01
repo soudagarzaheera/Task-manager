@@ -40,6 +40,9 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Mandatory in-app updates: lets the app open Android's installer for a
+         downloaded update (the employee still confirms it; never silent). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Exports: saving a copy to the public Documents folder needs this only on
          Android 9 and older; newer Android allows it without any permission. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />

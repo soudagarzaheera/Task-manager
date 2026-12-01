@@ -31,6 +31,11 @@ export type NotificationType =
   | "timesheet_rejected"
   | "partner_daily_summary"
   | "job_closed"
+  | "job_closure_billing_needed"
+  | "job_closure_ready_for_approval"
+  | "job_closure_approved"
+  | "job_closure_rejected"
+  | "job_closure_status_update"
   | "job_partner_changed"
   | "employee_invited"
   | "employee_deactivated"
@@ -40,6 +45,40 @@ type Builder = (d: TemplateData) => EmailContent;
 
 const jobLabel = (d: TemplateData) =>
   [d.job_code, d.job_title].filter(Boolean).join(" - ");
+
+// Closure requests (068 / 076): the fields every billing-employee e-mail shows.
+const BILLING_LABEL: Record<string, string> = { pending: "Pending", billed: "Billed", na: "N/A" };
+const CLOSURE_EVENT_LABEL: Record<string, string> = {
+  submitted: "Closure requested",
+  billing_status: "Billing status changed",
+  billing_employee_changed: "Billing employee changed",
+  remark: "Remark",
+  info_requested: "Additional information requested",
+  info_provided: "Additional information provided",
+  approved: "Approved - job code closed",
+  rejected: "Rejected",
+};
+const closureDetails = (d: TemplateData): EmailContent["details"] => [
+  ["Job code", d.job_code],
+  ["Client / company", d.client_name],
+  ["Job description", d.job_title],
+  ["Designated billing employee", d.billing_employee_name],
+  ["Closure requested by", d.requested_by_name],
+  ["Requested on", fmtDateTime(d.requested_at, d.timezone)],
+  ["Reason for closure", d.closing_note ? truncate(d.closing_note, 600) : null],
+  ["Closure request status", d.status_label],
+  ["Billing status", d.billing_status ? BILLING_LABEL[String(d.billing_status)] || String(d.billing_status) : null],
+];
+function closureHistory(d: TemplateData): EmailTable[] {
+  const list = Array.isArray(d.history) ? d.history as TemplateData[] : [];
+  if (!list.length) return [];
+  return [listTable("Status history and notes", ["When", "What", "By", "Note"], list.map((h) => [
+    fmtDateTime(h.at, d.timezone),
+    CLOSURE_EVENT_LABEL[String(h.kind)] || String(h.kind ?? ""),
+    String(h.by ?? "-"),
+    h.note ? truncate(h.note, 300) : "",
+  ]))];
+}
 
 const leaveTypeLabel = (d: TemplateData) =>
   d.leave_type_label ? `${d.leave_type_label} (${d.leave_type})` : String(d.leave_type ?? "");
@@ -345,6 +384,125 @@ export const TEMPLATES: Record<NotificationType, Builder> = {
     note: d.closing_note ? { label: "Closing note", text: truncate(d.closing_note, 1000) } : null,
     action: { label: "Open job", url: getJobLink(d.job_id) },
     tone: "info",
+  }),
+
+  // Job code closure workflow (068). Billing status appears only in the e-mails
+  // that go to people allowed to see it: the designated billing AM and Partners.
+  // The requester's approved / rejected e-mails never carry it.
+  job_closure_billing_needed: (d) => ({
+    subject: `Billing Status Needed: ${d.job_code}`,
+    preheader: `${d.requested_by_name || "A colleague"} asked to close ${d.job_code}. Confirm its billing status.`,
+    title: "A job code closure needs its billing status",
+    intro: `${d.requested_by_name || "A colleague"} has requested closure of ${d.job_code}` +
+      (d.client_name ? ` for ${d.client_name}` : "") + `. As the designated billing employee, ` +
+      `mark its billing status Billed or N/A so a Partner can decide the closure.`,
+    // 076 queues status_label / billing_employee_name / history; older rows
+    // (queued by 068 / 071) fall back to the earlier fields.
+    details: d.status_label ? closureDetails(d) : [
+      ["Job code", jobLabel(d)],
+      ["Client", d.client_name],
+      ["Requested by", d.requested_by_name],
+      ["Requested on", fmtDateTime(d.requested_at, d.timezone)],
+      ["Billing status", "Pending"],
+    ],
+    tables: closureHistory(d),
+    note: !d.status_label && d.closing_note ? { label: "Closing note", text: truncate(d.closing_note, 1000) } : null,
+    action: { label: "Open job", url: getJobLink(d.job_id) },
+    tone: "info",
+  }),
+
+  // 076: a change on a closure request, to its billing employee (Partner
+  // remark, information requested, approved, rejected, designee changed) or
+  // to the Partners (the billing employee's note / answer).
+  job_closure_status_update: (d) => {
+    const ev = String(d.event ?? "");
+    const by = d.event_by_name || (d.audience === "partner" ? "The billing employee" : "A Partner");
+    const what: Record<string, [string, string]> = {
+      approved: [`Closure Approved: ${d.job_code}`, `${by} approved the closure of ${d.job_code}. The job code is now closed.`],
+      rejected: [`Closure Rejected: ${d.job_code}`, `${by} rejected the closure of ${d.job_code}. The job code stays active.`],
+      info_requested: [`Information Needed: ${d.job_code}`,
+        `${by} needs additional information before deciding the closure of ${d.job_code}. Reply from the Closure Billing page.`],
+      info_provided: [`Information Provided: ${d.job_code}`,
+        `${by} answered the request for additional information on the closure of ${d.job_code}.`],
+      remark: [`Closure Remark: ${d.job_code}`, `${by} added a note to the closure request for ${d.job_code}.`],
+      billing_employee_changed: [`Closure Request Assigned: ${d.job_code}`,
+        `You are now the designated billing employee for the closure request of ${d.job_code}.`],
+    };
+    const [subject, intro] = what[ev] || [`Closure Update: ${d.job_code}`, `The closure request for ${d.job_code} was updated.`];
+    return {
+      subject,
+      preheader: `${d.job_code}: ${d.status_label || "updated"}`,
+      title: CLOSURE_EVENT_LABEL[ev] || "Closure request updated",
+      intro,
+      details: [
+        ...closureDetails(d),
+        ["Updated by", d.event_by_name],
+        ["Updated on", fmtDateTime(d.event_at, d.timezone)],
+      ],
+      tables: closureHistory(d),
+      note: d.event_note && ev !== "billing_employee_changed"
+        ? { label: ev === "rejected" ? "Reason" : ev === "approved" ? "Note" : "Remarks", text: truncate(d.event_note, 1000) }
+        : null,
+      action: d.audience === "partner"
+        ? { label: "Open approvals", url: getApprovalsLink() }
+        : { label: "Open job", url: getJobLink(d.job_id) },
+      tone: ev === "rejected" || ev === "info_requested" ? "warn" : ev === "approved" ? "ok" : "info",
+    };
+  },
+
+  job_closure_ready_for_approval: (d) => ({
+    subject: `Closure Ready for Approval: ${d.job_code}`,
+    preheader: `Billing for ${d.job_code} is ${d.billing_status === "na" ? "N/A" : "Billed"} - the closure can now be decided.`,
+    title: "A job code closure is ready for your approval",
+    intro: `${d.billing_updated_by_name || "The billing employee"} marked the billing status of ${d.job_code}` +
+      (d.client_name ? ` (${d.client_name})` : "") + ` as ${d.billing_status === "na" ? "N/A" : "Billed"}. ` +
+      `The closure requested by ${d.requested_by_name || "a colleague"} can now be approved or rejected.`,
+    details: [
+      ["Job code", jobLabel(d)],
+      ["Client", d.client_name],
+      ["Requested by", d.requested_by_name],
+      ["Requested on", fmtDateTime(d.requested_at, d.timezone)],
+      ["Billing status", d.billing_status === "na" ? "N/A" : "Billed"],
+    ],
+    note: d.closing_note ? { label: "Closing note", text: truncate(d.closing_note, 1000) } : null,
+    action: { label: "Open approvals", url: getApprovalsLink() },
+    tone: "info",
+  }),
+
+  job_closure_approved: (d) => ({
+    subject: `Closure Approved: ${d.job_code}`,
+    preheader: `${d.decided_by_name || "A Partner"} approved the closure of ${d.job_code}.`,
+    title: "Your job code closure request was approved",
+    intro: `${d.decided_by_name || "A Partner"} approved closing ${d.job_code}` +
+      (d.client_name ? ` for ${d.client_name}` : "") + `. The job code is now closed.`,
+    details: [
+      ["Job code", jobLabel(d)],
+      ["Client", d.client_name],
+      ["Requested on", fmtDateTime(d.requested_at, d.timezone)],
+      ["Approved by", d.decided_by_name],
+      ["Approved on", fmtDateTime(d.decided_at, d.timezone)],
+    ],
+    action: { label: "Open job", url: getJobLink(d.job_id) },
+    tone: "info",
+  }),
+
+  job_closure_rejected: (d) => ({
+    subject: `Closure Rejected: ${d.job_code}`,
+    preheader: `${d.decided_by_name || "A Partner"} rejected the closure of ${d.job_code}.`,
+    title: "Your job code closure request was rejected",
+    intro: `${d.decided_by_name || "A Partner"} rejected closing ${d.job_code}` +
+      (d.client_name ? ` for ${d.client_name}` : "") + `. The job code stays active; ` +
+      `you can submit a new closure request once the reason below is addressed.`,
+    details: [
+      ["Job code", jobLabel(d)],
+      ["Client", d.client_name],
+      ["Requested on", fmtDateTime(d.requested_at, d.timezone)],
+      ["Rejected by", d.decided_by_name],
+      ["Rejected on", fmtDateTime(d.decided_at, d.timezone)],
+    ],
+    note: d.rejection_reason ? { label: "Reason", text: truncate(d.rejection_reason, 1000) } : null,
+    action: { label: "Open job", url: getJobLink(d.job_id) },
+    tone: "warn",
   }),
 
   // Queued by notif_job_partner_changed() (042). To the new Responsible

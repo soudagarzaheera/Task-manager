@@ -1,0 +1,45 @@
+import { PGlite } from "@electric-sql/pglite";
+import { readFileSync } from "fs";
+const db = new PGlite();
+const O = "00000000-0000-0000-0000-000000000001", P = "00000000-0000-0000-0000-000000000011", E = "00000000-0000-0000-0000-000000000012", M = "00000000-0000-0000-0000-000000000013";
+const src = readFileSync(process.argv[3], "utf8");
+const tables = src.slice(src.indexOf("CREATE TABLE IF NOT EXISTS attendance_overrides"), src.indexOf("-- 2. Access"));
+const access = src.slice(src.indexOf("-- 2. Access"), src.indexOf("-- 3. Day classification"));
+await db.exec(readFileSync(new URL("./ovr_stub.sql", import.meta.url), "utf8"));
+await db.exec(tables); await db.exec(access);
+await db.exec(`INSERT INTO organizations VALUES ('${O}');
+ INSERT INTO profiles (id, organization_id, auth_user_id, role, full_name) VALUES ('${P}','${O}','${P}','partner','P'),('${E}','${O}','${E}','associate','E'),('${M}','${O}','${M}','manager','M');
+ INSERT INTO attendance_overrides (organization_id, profile_id, override_date, status, day_type, batch_id, created_by, updated_by)
+   VALUES ('${O}','${E}','2026-11-02','present','working',gen_random_uuid(),'${P}','${P}');`);
+const mig = readFileSync(process.argv[2], "utf8");
+await db.exec(mig); await db.exec(mig);   // re-runnable
+let pass = 0, fail = 0;
+const t = async (name, fn) => { try { const r = await fn(); if (r === false) throw new Error("assertion false"); pass++; console.log("PASS", name); } catch (e) { fail++; console.log("FAIL", name, "-", e.message); } };
+const as = async (u, sql, params = []) => { await db.query("SELECT set_config('test.uid',$1,false)", [u]); await db.exec("SET ROLE authenticated"); try { return await db.query(sql, params); } finally { await db.exec("RESET ROLE"); } };
+const apply = (u, dates, action, dry = false, inc = false) => as(u, "SELECT apply_attendance_override($1::uuid[], $2::date[], $3, 'test', NULL, NULL, $4, $5) AS r", [[E], dates, action, inc, dry]).then(r => r.rows[0].r);
+const row = async d => (await db.query(`SELECT * FROM attendance_overrides WHERE profile_id='${E}' AND override_date='${d}'`)).rows;
+const throws = async (fn, re) => { try { await fn(); return false; } catch (e) { return re.test(e.message); } };
+
+await t("existing override rows preserved by the migration", async () => (await row("2026-11-02"))[0].status === "present");
+await t("1. Present -> Half Day updates the same row", async () => { const r = await apply(P, ["2026-11-02"], "half_day"); const x = await row("2026-11-02"); return r.updated === 1 && x.length === 1 && x[0].status === "half_day"; });
+await t("history: override_present -> override_half_day", async () => { const h = (await db.query(`SELECT * FROM attendance_override_history WHERE override_date='2026-11-02'`)).rows; return h.length === 1 && h[0].original_status === "override_present" && h[0].new_status === "override_half_day"; });
+await t("2. Absent -> Half Day", async () => { await apply(P, ["2026-11-03"], "absent"); const r = await apply(P, ["2026-11-03"], "half_day"); const x = await row("2026-11-03"); return r.updated === 1 && x.length === 1 && x[0].status === "half_day"; });
+await t("Half Day from punch status (create)", async () => { const r = await apply(P, ["2026-11-04"], "half_day"); return r.created === 1 && (await row("2026-11-04"))[0].status === "half_day"; });
+await t("dry run previews override_half_day, writes nothing", async () => { const r = await apply(P, ["2026-11-05"], "half_day", true); return r.created === 1 && r.rows[0].new_status === "override_half_day" && (await row("2026-11-05")).length === 0; });
+await t("7. Half Day again: unchanged, still one row", async () => { const r = await apply(P, ["2026-11-04"], "half_day"); return r.unchanged === 1 && (await row("2026-11-04")).length === 1; });
+await t("6. Half Day -> Present updates the row", async () => { await apply(P, ["2026-11-04"], "present"); const x = await row("2026-11-04"); return x.length === 1 && x[0].status === "present"; });
+await t("6. Half Day -> Absent updates the row", async () => { await apply(P, ["2026-11-02"], "absent"); const x = await row("2026-11-02"); return x.length === 1 && x[0].status === "absent"; });
+await t("6. Half Day -> clear removes the override", async () => { await apply(P, ["2026-11-03"], "clear"); return (await row("2026-11-03")).length === 0; });
+await t("Half Day on Sat/Sun skipped even with include-off-days", async () => { const r = await apply(P, ["2026-11-07", "2026-11-08"], "half_day", false, true); return r.skipped === 2 && r.rows.every(x => x.skip_reason === "half_day_off_day"); });
+await t("Present on an off day with include-off-days unchanged", async () => (await apply(P, ["2026-11-07"], "present", false, true)).created === 1);
+await t("approved leave never overridden by Half Day", async () => { await db.exec(`INSERT INTO leaves VALUES ('${O}','${E}','2026-11-06','approved')`); return (await apply(P, ["2026-11-06"], "half_day")).rows[0].skip_reason === "approved_leave"; });
+await t("future date skipped", async () => (await apply(P, ["2026-12-02"], "half_day")).rows[0].skip_reason === "future_date");
+await t("non-partner refused", () => throws(() => apply(M, ["2026-11-10"], "half_day"), /Only partners/));
+await t("times refused for Half Day", () => throws(() => as(P, "SELECT apply_attendance_override($1::uuid[], $2::date[], 'half_day', NULL, '09:00', NULL, false, false)", [[E], ["2026-11-10"]]), /Timings/));
+await t("unknown action refused", () => throws(() => apply(P, ["2026-11-10"], "quarter_day"), /Unknown/));
+await t("direct write through the API impossible", () => throws(() => as(P, "UPDATE attendance_overrides SET status='half_day'"), /permission denied/));
+await t("constraint rejects other statuses", () => throws(() => db.exec("UPDATE attendance_overrides SET status='leave'"), /chk_att_override_status/));
+await t("bulk: 2 working days in one call", async () => (await apply(P, ["2026-11-09", "2026-11-10"], "half_day")).created === 2);
+await t("employee can read own Half Day row (RLS unchanged)", async () => (await as(E, "SELECT status FROM attendance_overrides WHERE status='half_day'")).rows.length === 2);
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

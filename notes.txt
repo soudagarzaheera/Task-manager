@@ -1,0 +1,8 @@
+Practice Manager – Version 1.0.1
+
+What's New:
+- Automatic application updates.
+- Improved update detection.
+- General bug fixes.
+
+Please install this update to continue using Practice Manager.

@@ -1,0 +1,705 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reset Your Password · Practice Manager</title>
+  <!-- The reset link carries a one-time token: never send this URL to other sites. -->
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="light">
+  <!-- Only Supabase, the pinned supabase-js build and Google Fonts may load.
+       If you change SUPABASE_URL below, change connect-src here to match. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data:; connect-src https://gyjpvnhpiddbxkaeikea.supabase.co; base-uri 'none'">
+  <link rel="icon" type="image/png" href="data:image/png;base64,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7Hsn/9GHgE3EHpGxcsVyefDrq516CPhHpdMnZe1z61iygZOIPSLHtegTeUQBsUdkLVm8UFbe/gVZsnihOmXE1m07ZMOm17z4fACij9gj8lKpCbJk8Wflc4sWytw5s9TpUO3dt1/e2L5Dtm57Kxa7heAPYo9YSdZUy5w5s2Xep2fJ9OlTA8d/7779cuhQq+x5Z7/s2/cun3xFZBF7xF4qNUFSE8bLjBlTJVldfXU890ndlkPXtkZmurqkpaVV0ifbuXJHrBB7APAAH6oCAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwwP8DWWAs1KCQmdcAAAAASUVORK5CYII=">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,500;6..72,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+
+  <style>
+    /* Design tokens copied from the Practice Manager app (index.html :root). */
+    :root {
+      --paper: #afc29e;
+      --card: #FFFFFF;
+      --ink: #3a4555;
+      --ink-2: #234163;
+      --ink-3: #56606b;
+      --rule: #DCE0D9;
+      --rule-2: #EDEFEA;
+      --red: #A4243B;
+      --red-wash: #FBF0F2;
+      --green: #2E6B4F;
+      --green-wash: #EDF4F0;
+      --r: 12px;
+      --sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --serif: "Newsreader", Georgia, serif;
+      --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0 }
+
+    html { -webkit-text-size-adjust: 100% }
+
+    body {
+      font-family: var(--sans);
+      color: var(--ink);
+      font-size: 14px;
+      line-height: 1.5;
+      min-height: 100vh;
+      /* The app's sign-in screen: sage paper with faint ledger ruling. */
+      background: var(--paper);
+      background-image: repeating-linear-gradient(to bottom, transparent 0 27px, var(--rule-2) 27px 28px);
+    }
+
+    button, input { font: inherit; color: inherit }
+    button { cursor: pointer; background: none; border: none }
+    a { color: inherit }
+    :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px }
+    [hidden] { display: none !important }
+
+    .screen {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      padding: 24px;
+    }
+
+    .card {
+      width: min(400px, 100%);
+      background: var(--card);
+      border: 1px solid var(--rule);
+      border-radius: var(--r);
+      padding: 30px 28px 28px;
+      box-shadow: 0 18px 50px rgba(27, 42, 65, .12);
+    }
+
+    /* ---------- brand ---------- */
+    .brand { text-align: center; margin-bottom: 24px }
+
+    .brand-logo {
+      display: block;
+      width: 52px;
+      height: auto;
+      aspect-ratio: 379 / 368;
+      margin: 0 auto 12px;
+      border-radius: 11px;
+    }
+
+    .brand-mark {
+      font-family: var(--serif);
+      font-size: 23px;
+      font-weight: 600;
+      letter-spacing: -.015em;
+      line-height: 1.15;
+    }
+
+    .brand-sub {
+      font-family: var(--mono);
+      font-size: 9.5px;
+      letter-spacing: .13em;
+      text-transform: uppercase;
+      color: var(--ink-3);
+      margin-top: 5px;
+    }
+
+    /* ---------- headings and text ---------- */
+    .title {
+      font-family: var(--serif);
+      font-size: 19px;
+      font-weight: 600;
+      letter-spacing: -.01em;
+      margin-bottom: 6px;
+    }
+
+    .lede { font-size: 13px; color: var(--ink-2); margin-bottom: 18px }
+    .account { font-weight: 500; color: var(--ink); overflow-wrap: anywhere }
+
+    /* ---------- alerts (same as the app's .auth-alert) ---------- */
+    .alert {
+      font-size: 12.5px;
+      padding: 9px 11px;
+      border-radius: var(--r);
+      margin-bottom: 14px;
+      line-height: 1.45;
+    }
+
+    .alert.bad { background: var(--red-wash); color: var(--red); border: 1px solid #E3C2C9 }
+    .alert.ok { background: var(--green-wash); color: var(--green); border: 1px solid #BFD6C9 }
+
+    /* ---------- fields (same as the app's label.field) ---------- */
+    .field { display: block; margin-bottom: 14px }
+
+    .field-label {
+      display: block;
+      font-family: var(--mono);
+      font-size: 9.5px;
+      letter-spacing: .12em;
+      text-transform: uppercase;
+      color: var(--ink-3);
+      margin-bottom: 5px;
+    }
+
+    .pw-wrap { position: relative }
+
+    .pw-wrap input {
+      width: 100%;
+      border: 1px solid var(--rule);
+      border-radius: var(--r);
+      padding: 9px 46px 9px 11px;
+      background: var(--card);
+      font-size: 14px;
+      transition: border-color .15s, box-shadow .15s;
+    }
+
+    .pw-wrap input:hover { border-color: var(--ink-3) }
+
+    .pw-wrap input:focus {
+      outline: none;
+      border-color: var(--ink);
+      box-shadow: 0 0 0 3px rgba(58, 69, 85, .12);
+    }
+
+    .pw-wrap input[aria-invalid="true"] { border-color: var(--red) }
+    .pw-wrap input[aria-invalid="true"]:focus { box-shadow: 0 0 0 3px rgba(164, 36, 59, .12) }
+    .pw-wrap input:disabled { background: var(--rule-2); color: var(--ink-3) }
+
+    .pw-toggle {
+      position: absolute;
+      right: 5px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 34px;
+      height: 30px;
+      display: grid;
+      place-items: center;
+      color: var(--ink-3);
+      border-radius: 8px;
+    }
+
+    .pw-toggle:hover { background: var(--rule-2); color: var(--ink) }
+    .pw-toggle:disabled { opacity: .5; cursor: not-allowed; background: none }
+    .pw-toggle svg { width: 18px; height: 18px }
+    .pw-toggle .eye-off { display: none }
+    .pw-toggle[aria-pressed="true"] .eye { display: none }
+    .pw-toggle[aria-pressed="true"] .eye-off { display: block }
+
+    .hint {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--ink-3);
+      margin-top: 6px;
+      min-height: 18px;
+    }
+
+    .hint::before {
+      content: "";
+      flex: 0 0 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--rule);
+    }
+
+    .hint.met { color: var(--green) }
+    .hint.met::before { background: var(--green) }
+    .hint.bad { color: var(--red) }
+    .hint.bad::before { background: var(--red) }
+    .hint:empty { visibility: hidden }
+
+    /* ---------- buttons (same as the app's .btn) ---------- */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border: 1px solid var(--ink);
+      background: var(--ink);
+      color: #fff;
+      padding: 10px 14px;
+      border-radius: var(--r);
+      font-size: 13.5px;
+      font-weight: 500;
+      text-decoration: none;
+      transition: opacity .15s;
+    }
+
+    .btn:hover { opacity: .88 }
+    .btn:disabled { opacity: .55; cursor: not-allowed }
+    .btn.block { width: 100%; margin-top: 6px }
+
+    .btn.ghost { background: transparent; color: var(--ink); border-color: var(--rule) }
+    .btn.ghost:hover { opacity: 1; border-color: var(--ink-3); background: var(--rule-2) }
+
+    .spinner {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      animation: spin .7s linear infinite;
+      flex: none;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg) } }
+
+    /* ---------- status panels (verifying / success / invalid) ---------- */
+    .status { text-align: center }
+
+    .status-icon {
+      width: 46px;
+      height: 46px;
+      margin: 2px auto 14px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+    }
+
+    .status-icon svg { width: 22px; height: 22px }
+    .status-icon.ok { background: var(--green-wash); color: var(--green); border: 1px solid #BFD6C9 }
+    .status-icon.bad { background: var(--red-wash); color: var(--red); border: 1px solid #E3C2C9 }
+    .status-icon.wait { color: var(--ink-2) }
+    .status-icon.wait .spinner { width: 26px; height: 26px; border-width: 2.5px }
+
+    .status .lede { margin-bottom: 0 }
+    .title[tabindex="-1"]:focus { outline: none }   /* focused for screen readers only */
+
+    .steps {
+      text-align: left;
+      margin: 18px 0 0;
+      padding: 14px 16px;
+      border: 1px solid var(--rule);
+      border-radius: var(--r);
+      background: #FAFBF9;
+      font-size: 13px;
+      color: var(--ink-2);
+    }
+
+    .steps-title {
+      font-family: var(--mono);
+      font-size: 9.5px;
+      letter-spacing: .12em;
+      text-transform: uppercase;
+      color: var(--ink-3);
+      margin: 0 0 8px;
+    }
+
+    .steps ol { padding-left: 18px }
+
+    .steps li + li { margin-top: 5px }
+    .steps strong { color: var(--ink); font-weight: 500 }
+
+    .actions { display: flex; gap: 8px; justify-content: center; margin-top: 18px; flex-wrap: wrap }
+
+    .footer {
+      font-family: var(--mono);
+      font-size: 10px;
+      letter-spacing: .1em;
+      text-transform: uppercase;
+      color: var(--ink-2);
+      text-align: center;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .footer svg { width: 12px; height: 12px }
+
+    @media (max-width: 480px) {
+      .screen { padding: 16px 12px; justify-content: flex-start; padding-top: 8vh }
+      .card { padding: 24px 18px 22px }
+      .brand-mark { font-size: 21px }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .spinner { animation-duration: 2s }
+      * { transition: none !important }
+    }
+  </style>
+</head>
+
+<body>
+  <main class="screen">
+    <div class="card">
+      <header class="brand">
+        <img class="brand-logo" src="data:image/png;base64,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7Hsn/9GHgE3EHpGxcsVyefDrq516CPhHpdMnZe1z61iygZOIPSLHtegTeUQBsUdkLVm8UFbe/gVZsnihOmXE1m07ZMOm17z4fACij9gj8lKpCbJk8Wflc4sWytw5s9TpUO3dt1/e2L5Dtm57Kxa7heAPYo9YSdZUy5w5s2Xep2fJ9OlTA8d/7779cuhQq+x5Z7/s2/cun3xFZBF7xF4qNUFSE8bLjBlTJVldfXU890ndlkPXtkZmurqkpaVV0ifbuXJHrBB7APAAH6oCAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwALEHAA8QewDwwP8DWWAs1KCQmdcAAAAASUVORK5CYII=" alt="Fynalliance" width="52" height="50">
+        <div class="brand-mark">Practice Manager</div>
+        <div class="brand-sub">Attendance &amp; Task Management</div>
+      </header>
+
+      <!-- 1. Checking the reset link -->
+      <section id="viewVerifying" class="status" aria-live="polite">
+        <div class="status-icon wait"><span class="spinner" aria-hidden="true"></span></div>
+        <h1 class="title">Checking your reset link</h1>
+        <p class="lede">This only takes a moment.</p>
+      </section>
+
+      <!-- 2. New password form (shown only after the link is verified) -->
+      <section id="viewForm" hidden>
+        <h1 class="title">Reset Your Password</h1>
+        <p class="lede">Create a new password for your Practice Manager account<span id="accountLine" hidden>: <span class="account" id="accountEmail"></span></span>.</p>
+
+        <div class="alert bad" id="formError" role="alert" hidden></div>
+
+        <form id="resetForm" novalidate>
+          <label class="field" for="newPassword">
+            <span class="field-label">New password</span>
+            <span class="pw-wrap">
+              <input type="password" id="newPassword" name="new-password" autocomplete="new-password"
+                aria-describedby="newHint" spellcheck="false" autocapitalize="off" required>
+              <button type="button" class="pw-toggle" data-target="newPassword" aria-label="Show password" aria-pressed="false">
+                <svg class="eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+                <svg class="eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-2.6 3.6M6.6 6.6A17.4 17.4 0 0 0 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M3 3l18 18"/></svg>
+              </button>
+            </span>
+            <span class="hint" id="newHint"></span>
+          </label>
+
+          <label class="field" for="confirmPassword">
+            <span class="field-label">Confirm new password</span>
+            <span class="pw-wrap">
+              <input type="password" id="confirmPassword" name="confirm-password" autocomplete="new-password"
+                aria-describedby="confirmHint" spellcheck="false" autocapitalize="off" required>
+              <button type="button" class="pw-toggle" data-target="confirmPassword" aria-label="Show password" aria-pressed="false">
+                <svg class="eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+                <svg class="eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-2.6 3.6M6.6 6.6A17.4 17.4 0 0 0 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M3 3l18 18"/></svg>
+              </button>
+            </span>
+            <span class="hint" id="confirmHint" aria-live="polite"></span>
+          </label>
+
+          <button type="submit" class="btn block" id="submitBtn">
+            <span class="spinner" id="submitSpinner" aria-hidden="true" hidden></span>
+            <span id="submitLabel">Update Password</span>
+          </button>
+        </form>
+      </section>
+
+      <!-- 3. Password updated -->
+      <section id="viewSuccess" class="status" hidden>
+        <div class="status-icon ok">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7"/></svg>
+        </div>
+        <h1 class="title" tabindex="-1" id="successTitle">Password updated</h1>
+        <p class="lede">Your password has been changed. You can close this page and sign in to Practice Manager with your new password.</p>
+        <div class="steps" id="signInSteps">
+          <p class="steps-title">How to sign in</p>
+          <ol>
+          <li>Open <strong>Practice Manager</strong> on your computer.</li>
+          <li>Enter your work <strong>email</strong> and your <strong>new password</strong>.</li>
+          <li>Click <strong>Sign in</strong>.</li>
+        </ol>
+        </div>
+      
+      </section>
+
+      <!-- 4. Link cannot be used (expired, already used, invalid, or setup problem) -->
+      <section id="viewInvalid" class="status" hidden>
+        <div class="status-icon bad">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8v5"/><path d="M12 16.5h.01"/><circle cx="12" cy="12" r="9"/></svg>
+        </div>
+        <h1 class="title" tabindex="-1" id="invalidTitle">This reset link can't be used</h1>
+        <p class="lede" id="invalidMessage"></p>
+        <div class="steps" id="newLinkSteps">
+          <p class="steps-title">Request a new link</p>
+          <ol>
+          <li>Open <strong>Practice Manager</strong> on your computer.</li>
+          <li>On the sign-in screen, click <strong>Forgot password?</strong></li>
+          <li>Enter your work email and open the <strong>newest</strong> reset email.</li>
+        </ol>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn" id="retryBtn" hidden>Try again</button>
+        </div>
+      </section>
+    </div>
+
+    <p class="footer">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      Secure password reset · Fynalliance
+    </p>
+  </main>
+
+  <!-- Supabase JS v2, pinned to the version the desktop app uses, with an integrity check. -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.116.0/dist/umd/supabase.js"
+    integrity="sha384-iLddHTLokph6Omwoyid4XKxHaWa6w41BnoEj0q5oOrzmYPpHIKt1wyjReA7s//pP"
+    crossorigin="anonymous"></script>
+
+  <script>
+    "use strict";
+
+    /* ======================= CONFIGURATION =======================
+       Public values only. The publishable (anon) key is designed to be used in
+       browsers; Row Level Security protects the data. NEVER put the
+       service_role key or any secret key in this file. */
+    const CONFIG = {
+      SUPABASE_URL: "https://gyjpvnhpiddbxkaeikea.supabase.co",
+      SUPABASE_PUBLISHABLE_KEY: "sb_publishable_qMj1UrHOPD1PIYZmQkZt8Q_P1SGiNPY",
+      HOME_URL: "https://mypocketaccountants.com/",
+      MIN_PASSWORD_LENGTH: 8,    // same minimum as the desktop app
+      MAX_PASSWORD_LENGTH: 72    // Supabase Auth rejects longer passwords
+    };
+
+    /* ======================= PAGE HELPERS ======================= */
+    const $ = id => document.getElementById(id);
+    const VIEWS = ["viewVerifying", "viewForm", "viewSuccess", "viewInvalid"];
+
+    function showView(id) {
+      VIEWS.forEach(v => { $(v).hidden = v !== id; });
+    }
+
+    function showInvalid(title, message, { retry = false, showSteps = true } = {}) {
+      $("invalidTitle").textContent = title;
+      $("invalidMessage").textContent = message;
+      $("retryBtn").hidden = !retry;
+      $("newLinkSteps").hidden = !showSteps;
+      showView("viewInvalid");
+      $("invalidTitle").focus();
+    }
+
+    /* Removes the one-time token (and any error details) from the address bar
+       and browser history, so it cannot be reused or shared by mistake. */
+    function scrubUrl() {
+      try { history.replaceState(null, "", location.pathname); } catch (_) { /* ignore */ }
+    }
+
+    const MESSAGES = {
+      expired: ["This reset link has expired",
+        "For your security, reset links work only once and for a limited time. This one has expired or has already been used."],
+      invalid: ["This reset link isn't valid",
+        "The link is incomplete or has been changed. Make sure you opened the full link from your most recent reset email."],
+      missing: ["No reset link found",
+        "Open this page from the “Reset password” link in your email."],
+      network: ["We couldn't reach the server",
+        "Check your internet connection and try again."],
+      session: ["Your reset session has ended",
+        "For your security, the time to choose a new password has run out. Please request a new reset link."],
+      setup: ["Password reset is unavailable",
+        "This page isn't set up correctly. Please contact your administrator."],
+      library: ["The page didn't load completely",
+        "A required component could not be loaded. Check your internet connection, then reload this page from the link in your email."]
+    };
+
+    const isNetworkError = err => !!err && (err.name === "AuthRetryableFetchError" || err.status === 0 ||
+      /failed to fetch|network|load failed|timeout/i.test(String(err.message || "")));
+
+    /* Supabase error -> safe, user-facing category. Raw server messages are
+       never shown, and tokens/passwords are never logged. */
+    function verifyErrorKind(err) {
+      if (isNetworkError(err)) return "network";
+      const code = String(err.code || "");
+      if (code === "otp_expired" || err.status === 403) return "expired";
+      return "invalid";
+    }
+
+    /* ======================= SUPABASE CLIENT =======================
+       The recovery session lives in memory only (persistSession: false): it is
+       never written to localStorage, sessionStorage or cookies, and it ends when
+       this tab closes. detectSessionInUrl is off because this page verifies the
+       token itself with verifyOtp(). */
+    let client = null;
+    let pendingTokenHash = null;   // kept in memory only, for a network retry
+    let submitting = false;
+
+    function createClient() {
+      if (!CONFIG.SUPABASE_URL || !CONFIG.SUPABASE_PUBLISHABLE_KEY ||
+        /YOUR_|your-project/i.test(CONFIG.SUPABASE_URL + CONFIG.SUPABASE_PUBLISHABLE_KEY)) return "setup";
+      if (!window.supabase || typeof window.supabase.createClient !== "function") return "library";
+      client = window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_PUBLISHABLE_KEY, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
+      });
+      return null;
+    }
+
+    /* ======================= 1. VERIFY THE LINK ======================= */
+    async function start() {
+      // Optional "Go to website" links - only set them if they are on the page.
+      ["homeLink", "homeLink2"].forEach(id => { const a = $(id); if (a) a.href = CONFIG.HOME_URL; });
+
+      const query = new URLSearchParams(location.search);
+      const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
+      const tokenHash = query.get("token_hash");
+      const type = query.get("type");
+      // Supabase reports a dead link in the fragment, e.g. #error_code=otp_expired.
+      const linkError = hash.get("error_code") || hash.get("error") || query.get("error_code") || query.get("error");
+
+      // Take the token out of the address bar straight away; it stays in memory only.
+      if (tokenHash || linkError || location.hash) scrubUrl();
+
+      const setupProblem = createClient();
+      if (setupProblem) return showInvalid(...MESSAGES[setupProblem], { showSteps: false });
+
+      if (linkError) return showInvalid(...(/expired|access_denied/i.test(linkError) ? MESSAGES.expired : MESSAGES.invalid));
+      if (!tokenHash) return showInvalid(...MESSAGES.missing);
+      if (type !== "recovery" || !/^[A-Za-z0-9_-]{8,}$/.test(tokenHash)) return showInvalid(...MESSAGES.invalid);
+
+      pendingTokenHash = tokenHash;
+      await verifyLink();
+    }
+
+    async function verifyLink() {
+      showView("viewVerifying");
+      let result;
+      try {
+        result = await client.auth.verifyOtp({ token_hash: pendingTokenHash, type: "recovery" });
+      } catch (err) {
+        result = { data: null, error: err };
+      }
+      const { data, error } = result;
+
+      if (error || !data || !data.session) {
+        const kind = error ? verifyErrorKind(error) : "invalid";
+        if (kind !== "network") pendingTokenHash = null;   // a used/expired token is never retried
+        console.warn("[reset-password] link verification failed:", kind);
+        return showInvalid(...MESSAGES[kind], { retry: kind === "network", showSteps: kind !== "network" });
+      }
+
+      pendingTokenHash = null;   // consumed - not needed any more
+      const email = data.user && data.user.email;
+      if (email) {
+        $("accountEmail").textContent = email;
+        $("accountLine").hidden = false;
+      }
+      showView("viewForm");
+      $("newPassword").focus();
+    }
+
+    /* ======================= 2. VALIDATION ======================= */
+    function setHint(el, text, state) {
+      el.textContent = text;
+      el.className = "hint" + (state ? " " + state : "");
+    }
+
+    function validate({ final = false } = {}) {
+      const pw = $("newPassword").value, confirm = $("confirmPassword").value;
+      const min = CONFIG.MIN_PASSWORD_LENGTH, max = CONFIG.MAX_PASSWORD_LENGTH;
+      let pwError = "", confirmError = "";
+
+      if (!pw) {
+        setHint($("newHint"), "At least " + min + " characters", final ? "bad" : "");
+        if (final) pwError = "Enter a new password.";
+      } else if (pw.length < min) {
+        setHint($("newHint"), "At least " + min + " characters (" + (min - pw.length) + " more)", final ? "bad" : "");
+        if (final) pwError = "Your password must be at least " + min + " characters.";
+      } else if (pw.length > max) {
+        setHint($("newHint"), "No more than " + max + " characters", "bad");
+        pwError = "Your password must be " + max + " characters or fewer.";
+      } else if (!pw.trim()) {
+        setHint($("newHint"), "Can't be only spaces", "bad");
+        pwError = "Your password can't be only spaces.";
+      } else {
+        setHint($("newHint"), "At least " + min + " characters", "met");
+      }
+
+      if (!confirm) {
+        setHint($("confirmHint"), final ? "Re-enter your new password" : "", final ? "bad" : "");
+        if (final && !pwError) confirmError = "Confirm your new password.";
+      } else if (confirm !== pw) {
+        // While typing, only flag a mismatch once the lengths suggest they are done.
+        const show = final || confirm.length >= pw.length;
+        setHint($("confirmHint"), show ? "Passwords don't match" : "", show ? "bad" : "");
+        if (final) confirmError = "The passwords don't match.";
+      } else {
+        setHint($("confirmHint"), "Passwords match", "met");
+      }
+
+      $("newPassword").setAttribute("aria-invalid", pwError ? "true" : "false");
+      $("confirmPassword").setAttribute("aria-invalid", confirmError ? "true" : "false");
+      return pwError || confirmError;
+    }
+
+    function showFormError(message) {
+      $("formError").textContent = message;
+      $("formError").hidden = !message;
+    }
+
+    /* ======================= 3. UPDATE THE PASSWORD ======================= */
+    function setBusy(busy) {
+      submitting = busy;
+      $("submitBtn").disabled = busy;
+      $("submitSpinner").hidden = !busy;
+      $("submitLabel").textContent = busy ? "Updating password…" : "Update Password";
+      $("resetForm").setAttribute("aria-busy", busy ? "true" : "false");
+      ["newPassword", "confirmPassword"].forEach(id => { $(id).disabled = busy; });
+      document.querySelectorAll(".pw-toggle").forEach(b => { b.disabled = busy; });
+    }
+
+    function updateErrorMessage(err) {
+      if (isNetworkError(err)) return { text: "We couldn't reach the server. Check your connection and try again." };
+      const code = String(err.code || "");
+      if (code === "same_password") return { text: "Your new password must be different from your current password." };
+      if (code === "weak_password") return { text: "That password is too weak. Use a longer password with a mix of letters, numbers and symbols." };
+      if (code === "session_not_found" || code === "session_expired" || code === "bad_jwt" || err.status === 401) return { session: true };
+      if (err.status === 429 || code === "over_request_rate_limit") return { text: "Too many attempts. Please wait a minute and try again." };
+      return { text: "We couldn't update your password. Please try again." };
+    }
+
+    async function onSubmit(ev) {
+      ev.preventDefault();
+      if (submitting) return;                     // no repeated submissions
+      showFormError("");
+      const problem = validate({ final: true });
+      if (problem) {
+        showFormError(problem);
+        ($("newPassword").getAttribute("aria-invalid") === "true" ? $("newPassword") : $("confirmPassword")).focus();
+        return;
+      }
+
+      setBusy(true);
+      try {
+        // No recovery session -> no update. Never bypass verification.
+        const { data: { session } } = await client.auth.getSession();
+        if (!session) return showInvalid(...MESSAGES.session);
+
+        const { error } = await client.auth.updateUser({ password: $("newPassword").value });
+        if (error) {
+          const msg = updateErrorMessage(error);
+          console.warn("[reset-password] password update failed:", error.code || error.status || "error");
+          if (msg.session) return showInvalid(...MESSAGES.session);
+          showFormError(msg.text);
+          return;
+        }
+
+        // Success: clear the fields, end this browser's recovery session only
+        // (scope "local" - the user's other devices are not signed out).
+        $("newPassword").value = "";
+        $("confirmPassword").value = "";
+        try { await client.auth.signOut({ scope: "local" }); } catch (_) { /* session ends with the tab anyway */ }
+        showView("viewSuccess");
+        $("successTitle").focus();
+      } catch (err) {
+        const msg = updateErrorMessage(err);
+        if (msg.session) return showInvalid(...MESSAGES.session);
+        showFormError(msg.text);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    /* ======================= WIRING ======================= */
+    document.querySelectorAll(".pw-toggle").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const input = $(btn.dataset.target);
+        const show = input.type === "password";
+        input.type = show ? "text" : "password";
+        btn.setAttribute("aria-pressed", show ? "true" : "false");
+        btn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+        input.focus();
+      });
+    });
+
+    ["newPassword", "confirmPassword"].forEach(id => {
+      $(id).addEventListener("input", () => { validate(); if (!$("formError").hidden) showFormError(""); });
+    });
+
+    $("resetForm").addEventListener("submit", onSubmit);
+    $("retryBtn").addEventListener("click", () => { if (pendingTokenHash) verifyLink(); else location.reload(); });
+
+    validate();
+    start();
+  </script>
+</body>
+</html>
