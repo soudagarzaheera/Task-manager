@@ -8602,7 +8602,7 @@
       if (!ATT_OVERRIDES_READY) return toast("Attendance override is not set up yet - apply 050_attendance_overrides.sql");
       if (who) { OVR.all = false; OVR.many = [who]; }
       const people = ovrCandidates();
-      modal('<h3>Override attendance</h3>' +
+      modal('<h3>Overwrite attendance</h3>' +
         '<p class="tiny muted" style="margin-bottom:12px">Punch times and locations are kept. Approved leave is never changed. On a Saturday, Absent is a day of loss of pay and Half Day a half day of loss of pay, as on a working day; Present counts as worked. On a holiday, Absent only means not worked and Half Day is half a day worked - never loss of pay. An overridden Saturday never earns Earned Leave; on a holiday only a full-day Present does. Sundays cannot be marked Half Day.</p>' +
         '<label class="field"><span>Employees</span><select id="ovrWho" onchange="ovrReadForm();openOverrideModal()">' +
         '<option value="some"' + (OVR.all ? '' : ' selected') + '>Selected employees</option>' +
