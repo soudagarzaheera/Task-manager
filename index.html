@@ -626,6 +626,14 @@
       font-size: 12.5px
     }
 
+    .payslip .ps-foot {
+      margin-top: 14px;
+      padding-top: 6px;
+      border-top: 1px solid #000;
+      font-size: 11px;
+      text-align: center
+    }
+
     /* boxes share each row equally, so a short last row stretches to the full width */
     .payslip .ps-att {
       display: flex;
@@ -1160,6 +1168,26 @@
 
     .table-wrap {
       max-width: 100%
+    }
+
+    /* Salary screen, Payslip column: as wide as its one row of buttons and no
+       wider - the notes underneath wrap to that width instead of widening it. */
+    td.sal-payslip {
+      width: 1%
+    }
+
+    td.sal-payslip .sal-actions {
+      display: flex;
+      flex-wrap: nowrap;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap
+    }
+
+    td.sal-payslip .tiny {
+      white-space: normal;
+      margin-top: 4px
     }
 
     /* scrolls sideways on mobile only - see the 860px block */
@@ -3563,7 +3591,22 @@
     });
     const mapNil = n => ({ who: n.profile_id, week: n.week_start_date });
     const mapHalfDay = h => ({ who: h.profile_id, date: h.work_date });
-    const mapSalaryRow = s => ({ id: s.id, who: s.profile_id, ctc: +s.monthly_ctc, effective: s.effective_from, companyId: s.company_id });
+    /* pf / tds (078): the monthly PF and TDS typed on Add / Edit Employee. A
+       record with them ("structured") uses the CTC salary breakdown from its
+       effective date; a record without them (every record from before 078)
+       keeps the existing payslip for its months. */
+    const mapSalaryRow = s => ({
+      id: s.id, who: s.profile_id, ctc: +s.monthly_ctc, effective: s.effective_from, companyId: s.company_id,
+      pf: s.pf == null ? null : +s.pf, tds: s.tds == null ? null : +s.tds, structured: s.pf != null && s.tds != null,
+      // 082: standing Other Deductions on the CTC breakdown, with the remark printed on the payslip
+      other: +s.other_deductions || 0, remark: s.other_deduction_remark || ""
+    });
+    let SALARY_HAS_078 = true;   // set false while migration 078 is not installed: pf / tds are then not read
+    let SALARY_HAS_082 = true;   // set false while migration 082 is not installed: no Other Deductions on the structure
+    const salaryCols = () => "id,profile_id,monthly_ctc,effective_from,company_id" + (SALARY_HAS_078 ? ",pf,tds" : "") +
+      (SALARY_HAS_078 && SALARY_HAS_082 ? ",other_deductions,other_deduction_remark" : "");
+    const salaryColsMissing = e => !!e && /\b(pf|tds)\b/.test(e.message || "");
+    const salaryCols082Missing = e => !!e && /other_deduction/.test(e.message || "");
 
     /* Salary history: every row of the organization for a Partner (fatal when it
        fails - returns the message), and always the user's own rows (My salary;
@@ -3571,13 +3614,24 @@
     async function loadSalaryHistories(myId) {
       const org = ORG_ID;
       const isPartner = PEOPLE.some(p => p.role === "partner" && p.authUserId === AUTH_UID);
-      const [allR, mineR] = await Promise.all([
+      const run = () => Promise.all([
         isPartner
-          ? supabase.from("employee_salary_history").select("id,profile_id,monthly_ctc,effective_from,company_id").eq("organization_id", org).order("effective_from")
+          ? supabase.from("employee_salary_history").select(salaryCols()).eq("organization_id", org).order("effective_from")
           : Promise.resolve({ data: [], error: null }),
-        supabase.from("employee_salary_history").select("id,profile_id,monthly_ctc,effective_from,company_id")
+        supabase.from("employee_salary_history").select(salaryCols())
           .eq("organization_id", org).eq("profile_id", myId).order("effective_from")
       ]);
+      let [allR, mineR] = await run();
+      if (SALARY_HAS_082 && (salaryCols082Missing(allR.error) || salaryCols082Missing(mineR.error))) {
+        SALARY_HAS_082 = false;
+        console.warn("[salary] Other Deductions on the salary structure not available (run 082_salary_structure_other_deductions.sql)");
+        [allR, mineR] = await run();
+      }
+      if (SALARY_HAS_078 && (salaryColsMissing(allR.error) || salaryColsMissing(mineR.error))) {
+        SALARY_HAS_078 = false;
+        console.warn("[salary] PF / TDS not available (run 078_salary_breakdown_gender_pt.sql)");
+        [allR, mineR] = await run();
+      }
       if (org !== ORG_ID) return "";
       if (allR.error) return "Could not load salary history: " + allR.error.message;
       SALARY_HISTORY = allR.data.map(mapSalaryRow);
@@ -3675,6 +3729,7 @@
       const schedulesP = supabase.from("job_schedules").select("*").eq("organization_id", ORG_ID);
       // Dates of birth (058) load on their own so the app still opens before 058 is applied.
       const birthDatesP = fetchBirthDates();
+      const gendersP = fetchGenders();                  // 078 - own query, see applyGenders()
       const birthdaysTodayP = fetchTodaysBirthdays();   // org-wide card (058)
       // Half-day marks (045) load on their own so the app still opens before 045 is applied.
       const halfDaysP = supabase.from("timesheet_half_days").select("profile_id,work_date").eq("organization_id", ORG_ID);
@@ -3707,6 +3762,7 @@
       COMPANIES = companiesR.data.map(mapCompany);
       PEOPLE = profilesR.data.map(mapProfile);
       applyBirthDates(await birthDatesP);
+      applyGenders(await gendersP);
       applyTodaysBirthdays(await birthdaysTodayP);
 
       CLIENTS = clientsR.data.map(mapClient);
@@ -4577,6 +4633,14 @@
         // Half Day override (069, working days only): half a day present, the
         // other half loss of pay - never absent, never leave.
         if (ov && ov.status === "half_day" && !isOptionalWorkDay(date) && !holidaySet.has(date)) { present += .5; half++; continue; }
+        // A partner's override on a Saturday (not a declared holiday) is loss of pay
+        // like a working day: Absent = 1 day, Half Day = 0.5 present + a half-day
+        // loss of pay. Without an override a Saturday stays optional (below).
+        const satOverride = ov && isOptionalWorkDay(date) && dayOfWeek(date) === 6 && !publicHolidayOn(date);
+        if (satOverride && ov.status === "absent") { absent++; continue; }
+        if (satOverride && ov.status === "half_day") { present += .5; half++; holidayWorked++; continue; }
+        // Half Day on a holiday (081): half a day worked - 0.5 present, no loss of pay.
+        if (ov && ov.status === "half_day" && isOptionalWorkDay(date)) { present += .5; holidayWorked++; continue; }
         const worked = ov ? ov.status === "present" : dayPunches.length > 0;
         // Optional Saturday/holiday: worked = Present (Earned Leave is the
         // compensation, no extra pay); not worked = nothing, never absent.
@@ -5611,6 +5675,32 @@
        before 058 is applied (BIRTH_DATES_READY stays false and the Date of Birth
        field and the birthday card are simply not shown). RLS decides whose dates
        come back - the same people this user can already see. */
+    /* ---------- Gender (078) ----------
+       Read in its own query like dates of birth, so the app still opens before
+       078 is applied: GENDER_READY then stays false and the Gender field, PF /
+       TDS and the CTC breakdown are not shown (the forms work as before).
+       null = not recorded yet (employees added before 078 - a partner sets it
+       on Edit Employee). */
+    let GENDER_READY = false;
+    const GENDERS = [["male", "Male"], ["female", "Female"]];
+    const genderLabel = g => (GENDERS.find(x => x[0] === g) || [null, ""])[1];
+    function fetchGenders() {
+      return supabase.from("profiles").select("id,gender").eq("organization_id", ORG_ID);
+    }
+    function applyGenders(r) {
+      if (!r || r.error) {
+        if (r && r.error) console.warn("[DATA] gender skipped (run 078_salary_breakdown_gender_pt.sql) -", r.error.message);
+        return false;
+      }
+      const byId = new Map((r.data || []).map(x => [x.id, x.gender]));
+      PEOPLE.forEach(p => { p.gender = byId.get(p.id) || null; });
+      GENDER_READY = true;
+      return true;
+    }
+    /* The CTC breakdown needs both halves of 078: gender and the salary
+       record's PF / TDS. */
+    const salaryStructureReady = () => GENDER_READY && SALARY_HAS_078;
+
     let BIRTH_DATES_READY = false;
     function fetchBirthDates() {
       return supabase.from("profiles").select("id,date_of_birth").eq("organization_id", ORG_ID);
@@ -5960,7 +6050,9 @@
         const employees = salaryStaffFor(salaryMonth, salaryCompany);
         const rows = employees.map(p => salaryCalculation(p, salaryMonth, salaryPunches));
         const shown = salaryEmployee === "all" ? rows : rows.filter(r => r.who === salaryEmployee);
-        const totals = rows.reduce((a, r) => ({ ctc: a.ctc + r.ctc, absence: a.absence + r.absenceDeduction, holiday: a.holiday + r.holidayEarning, pay: a.pay + r.final }), { ctc: 0, absence: 0, holiday: 0, pay: 0 });
+        // 078: a CTC-breakdown month pays Net Salary (less loss of pay); others are unchanged
+        const fig = new Map(rows.map(r => [r.who, salaryRowFigures(r, salaryComponents.get(r.who) || null)]));
+        const totals = rows.reduce((a, r) => { const f = fig.get(r.who); return { ctc: a.ctc + r.ctc, absence: a.absence + (f.s ? f.absence : r.absenceDeduction), holiday: a.holiday + f.holiday, pay: a.pay + f.final }; }, { ctc: 0, absence: 0, holiday: 0, pay: 0 });
         const reimbTotal = rows.reduce((a, r) => a + cents(payslipReimbursements(r.who, salaryMonth, salaryComponents.get(r.who) || null).total), 0) / 100;
         const toFinalise = rows.filter(salaryCanFinalise);
         let h = '<div class="row" style="align-items:flex-end;margin-bottom:14px">' +
@@ -5974,9 +6066,10 @@
           '<div class="card"><div class="eyebrow">Expense reimbursements</div><div class="kpi" style="margin-top:7px">' + money(reimbTotal) + '</div><div class="kpi-label">approved claims, paid with payroll</div></div></div>';
         h += '<div class="card" style="overflow-x:auto"><div class="card-head"><h2>' + esc(monthLabel(salaryMonth)) + '</h2><span class="spacer"></span>' + (CAN.finalizePayroll() && toFinalise.length ? '<button class="btn sm" onclick="openFinaliseAll()">Finalise payroll (' + toFinalise.length + ')</button>' : '') + '</div><table><thead><tr><th>Employee</th><th class="r">CTC</th><th class="r">Daily CTC</th><th class="r">Present</th><th class="r">Absent</th><th class="r">EL earned</th><th class="r">EL balance</th><th class="r">Holiday worked</th><th class="r">Absence deduction</th><th class="r">Holiday earning</th><th class="r">Final salary</th><th class="r">Payslip</th></tr></thead><tbody>' +
           (shown.length ? shown.map(r => '<tr><td><button class="text-link" onclick="openSalaryDetail(\'' + r.who + '\')">' + esc(r.profile.name) + '</button>' +
-            (salaryCompany === "all" ? '<div class="tiny muted">' + esc(companyFullName(salaryCompanyAt(r.profile, monthRange(salaryMonth)[1]))) + '</div>' : '') + (r.hasCtc ? '' : '<div class="tiny" style="color:var(--red)">Monthly CTC not set</div>') + '</td><td class="r num">' + money(r.ctc) + '</td><td class="r num">' + money(r.daily) + '</td><td class="r num">' + r.present + '</td><td class="r num">' + r.absent + '</td><td class="r num">' + r.earned + '</td><td class="r num">' + fmtDays(r.earnedLeaveBalance) + '</td><td class="r num">' + r.holidayWorked + '</td><td class="r num">' + money(r.absenceDeduction + r.halfDeduction) + '</td><td class="r num">' + money(r.holidayEarning) + '</td><td class="r num"><button class="text-link" onclick="openSalaryDetail(\'' + r.who + '\')">' + money(r.final) + '</button></td><td class="r" style="white-space:nowrap">' + salaryPayslipCell(r) + '</td></tr>').join('') : '<tr><td colspan="12" class="muted">No employees for this month.</td></tr>') + '</tbody></table><p class="tiny muted" style="margin-top:10px">Daily CTC always uses monthly CTC ÷ 30. Finalising a payroll includes every approved expense claim of that month or earlier that is not in a payroll yet, as Expense Reimbursement (never part of CTC, Basic or PF). A finalised payroll is not changed by later approvals - those go into the next payroll finalised, or reopen it to adjust.</p></div>';
+            (salaryCompany === "all" ? '<div class="tiny muted">' + esc(companyFullName(salaryCompanyAt(r.profile, monthRange(salaryMonth)[1]))) + '</div>' : '') + (r.hasCtc ? '' : '<div class="tiny" style="color:var(--red)">Monthly CTC not set</div>') + '</td><td class="r num">' + money(r.ctc) + '</td><td class="r num">' + money(r.daily) + '</td><td class="r num">' + r.present + '</td><td class="r num">' + r.absent + '</td><td class="r num">' + r.earned + '</td><td class="r num">' + fmtDays(r.earnedLeaveBalance) + '</td><td class="r num">' + r.holidayWorked + '</td><td class="r num">' + money(fig.get(r.who).absence) + '</td><td class="r num">' + money(fig.get(r.who).holiday) + '</td><td class="r num"><button class="text-link" onclick="openSalaryDetail(\'' + r.who + '\')">' + money(fig.get(r.who).final) + '</button>' + (fig.get(r.who).s ? '<div class="tiny muted">after PF / TDS / PT</div>' : '') + '</td><td class="r sal-payslip">' + salaryPayslipCell(r) + '</td></tr>').join('') : '<tr><td colspan="12" class="muted">No employees for this month.</td></tr>') + '</tbody></table><p class="tiny muted" style="margin-top:10px">Daily CTC always uses monthly CTC ÷ 30. Finalising a payroll includes every approved expense claim of that month or earlier that is not in a payroll yet, as Expense Reimbursement (never part of CTC, Basic or PF). A finalised payroll is not changed by later approvals - those go into the next payroll finalised, or reopen it to adjust.</p></div>';
         const d = shown.find(r => r.who === salaryDetailId);
-        if (d) h += '<div class="card" style="margin-top:14px"><div class="card-head"><h2>' + esc(d.profile.name) + ' · ' + esc(monthLabel(d.month)) + '</h2><span class="spacer"></span><button class="btn ghost sm" onclick="openPayslipEditor(\'' + d.who + '\')">Payslip amounts</button> ' + (d.hasCtc || payslipEntered(salaryComponents.get(d.who)) ? '<button class="btn sm" onclick="downloadPayslip(\'' + d.who + '\',\'partner\')">Download payslip (PDF)</button> ' : '') + '<button class="btn ghost sm" onclick="closeSalaryDetail()">Close</button></div><div class="grid g2"><div><div class="eyebrow">Salary</div><p>Monthly CTC: <strong>' + money(d.ctc) + '</strong></p><p>Daily CTC (CTC ÷ 30): <strong>' + money(d.daily) + '</strong></p></div><div><div class="eyebrow">Attendance</div><p>Present ' + d.present + ' · Absent ' + d.absent + ' · Half days ' + d.half + '</p><p>Earned leave ' + d.earned + ' · Public holidays ' + d.publicHolidays + ' · Holiday worked ' + d.holidayWorked + '</p></div></div><table style="margin-top:12px"><tbody><tr><td>Monthly CTC</td><td class="r num">' + money(d.ctc) + '</td></tr><tr><td>Absence deduction (' + (d.fullAbsence ? 'absent all ' + d.absent + ' scheduled working days - full CTC' : d.absent + ' × daily CTC') + ')</td><td class="r num">−' + money(d.absenceDeduction) + '</td></tr><tr><td>Half-day deduction (' + d.half + ' × daily CTC × 0.5)</td><td class="r num">−' + money(d.halfDeduction) + '</td></tr><tr><td>Holiday-worked earning (' + d.holidayPaidDays + ' × daily CTC' + (d.month >= OPTIONAL_DAYS_FROM.slice(0, 7) ? ' - none from Nov 2026; Earned Leave instead' : '') + ')</td><td class="r num">+' + money(d.holidayEarning) + '</td></tr><tr><td><strong>Final salary</strong></td><td class="r num"><strong>' + money(d.final) + '</strong></td></tr></tbody></table>' + salaryReimbursementDetail(d.who) + '<p class="tiny muted" style="margin-top:9px">Approved earned leave and normal public holidays do not reduce salary. Unpaid leave uses the existing leave policy. From 1 Nov 2026 not working on a Saturday or holiday is never an absence, and working one counts as Present. Working a holiday or the 2nd / 4th Saturday earns 1 Earned Leave instead of extra pay; the 1st, 3rd and 5th Saturdays earn none.</p></div>';
+        if (d && fig.get(d.who).s) h += salaryStructureDetailHTML(d, fig.get(d.who).s);
+        else if (d) h += '<div class="card" style="margin-top:14px"><div class="card-head"><h2>' + esc(d.profile.name) + ' · ' + esc(monthLabel(d.month)) + '</h2><span class="spacer"></span>' + (salaryStructureReady() && d.hasCtc ? '<button class="btn ghost sm" onclick="openSalaryStructure(\'' + d.who + '\')">Salary structure</button> ' : '') + '<button class="btn ghost sm" onclick="openPayslipEditor(\'' + d.who + '\')">Payslip amounts</button> ' + (d.hasCtc || payslipEntered(salaryComponents.get(d.who)) ? '<button class="btn sm" onclick="downloadPayslip(\'' + d.who + '\',\'partner\')">Download payslip (PDF)</button> ' : '') + '<button class="btn ghost sm" onclick="closeSalaryDetail()">Close</button></div><div class="grid g2"><div><div class="eyebrow">Salary</div><p>Monthly CTC: <strong>' + money(d.ctc) + '</strong></p><p>Daily CTC (CTC ÷ 30): <strong>' + money(d.daily) + '</strong></p></div><div><div class="eyebrow">Attendance</div><p>Present ' + d.present + ' · Absent ' + d.absent + ' · Half days ' + d.half + '</p><p>Earned leave ' + d.earned + ' · Public holidays ' + d.publicHolidays + ' · Holiday worked ' + d.holidayWorked + '</p></div></div><table style="margin-top:12px"><tbody><tr><td>Monthly CTC</td><td class="r num">' + money(d.ctc) + '</td></tr><tr><td>Absence deduction (' + (d.fullAbsence ? 'absent all ' + d.absent + ' scheduled working days - full CTC' : d.absent + ' × daily CTC') + ')</td><td class="r num">−' + money(d.absenceDeduction) + '</td></tr><tr><td>Half-day deduction (' + d.half + ' × daily CTC × 0.5)</td><td class="r num">−' + money(d.halfDeduction) + '</td></tr><tr><td>Holiday-worked earning (' + d.holidayPaidDays + ' × daily CTC' + (d.month >= OPTIONAL_DAYS_FROM.slice(0, 7) ? ' - none from Nov 2026; Earned Leave instead' : '') + ')</td><td class="r num">+' + money(d.holidayEarning) + '</td></tr><tr><td><strong>Final salary</strong></td><td class="r num"><strong>' + money(d.final) + '</strong></td></tr></tbody></table>' + salaryReimbursementDetail(d.who) + '<p class="tiny muted" style="margin-top:9px">Approved earned leave and normal public holidays do not reduce salary. Unpaid leave uses the existing leave policy. From 1 Nov 2026 not working on a Saturday or holiday is never an absence, and working one counts as Present. Working a holiday or the 2nd / 4th Saturday earns 1 Earned Leave instead of extra pay; the 1st, 3rd and 5th Saturdays earn none.</p></div>';
         return h;
       }
     };
@@ -5987,18 +6080,50 @@
        finalised payroll is locked; reopen_payroll() (with a reason) releases its
        claims so it can be corrected and finalised again. */
     const salaryFinalised = who => !!((salaryComponents.get(who) || {}).finalizedAt);
+    // 078: a CTC-breakdown month also needs the gender (for PT) before it is finalised
+    const salaryPtMissing = r => { const s = salaryStructure(r, salaryComponents.get(r.who) || null); return !!(s && s.ptMissing); };
     const salaryCanFinalise = r => !salaryFinalised(r.who) && (r.hasCtc || payslipEntered(salaryComponents.get(r.who))) &&
-      !payslipRemarkMissing(salaryComponents.get(r.who)) && salaryMonth <= TODAY.slice(0, 7);
+      !payslipRemarkMissing(salaryComponents.get(r.who)) && !salaryPtMissing(r) && salaryMonth <= TODAY.slice(0, 7);
+    /* Salary detail for a CTC-breakdown month (078). */
+    function salaryStructureDetailHTML(d, s) {
+      const comp = salaryComponents.get(d.who) || null;
+      return '<div class="card" style="margin-top:14px"><div class="card-head"><h2>' + esc(d.profile.name) + ' · ' + esc(monthLabel(d.month)) + '</h2><span class="spacer"></span>' +
+        '<button class="btn ghost sm" onclick="openSalaryStructure(\'' + d.who + '\')">Salary structure</button> ' +
+        (comp && comp.finalizedAt ? '' : '<button class="btn ghost sm" onclick="openPayslipEditor(\'' + d.who + '\')">This month\'s PF / TDS</button> ') +
+        (s.ptMissing ? '' : '<button class="btn sm" onclick="downloadPayslip(\'' + d.who + '\',\'partner\')">Download payslip (PDF)</button> ') +
+        '<button class="btn ghost sm" onclick="closeSalaryDetail()">Close</button></div>' +
+        '<p class="tiny muted" style="margin-bottom:12px">Monthly CTC <strong>' + money(s.ctc) + '</strong> · ' +
+        (s.gender ? esc(genderLabel(s.gender)) : '<span style="color:var(--red)">gender not set</span>') +
+        (s.stored ? ' · amounts fixed when this payroll was finalised' : '') + '</p>' +
+        breakdownTablesHTML(s) +
+        (s.lossOfPay || s.holidayEarning ? '<table style="margin-top:6px"><tbody>' +
+          (s.lossOfPay ? bdRow("Loss of pay", -s.lossOfPay, d.absent + " absent, " + d.half + " half days · CTC / 30 per day") : '') +
+          (s.holidayEarning ? bdRow("Holidays worked", s.holidayEarning, d.holidayPaidDays + " x CTC / 30") : '') +
+          bdTotal("Salary payable", s.payable) + '</tbody></table>' : '') +
+        '<p class="tiny muted" style="margin-top:9px">Attendance: present ' + d.present + ' · absent ' + d.absent + ' · half days ' + d.half + ' · public holidays ' + d.publicHolidays +
+        '. PT follows the Maharashtra slabs for the gender and this payroll month (₹300 in February above the threshold).</p>' +
+        salaryReimbursementDetail(d.who) + '</div>';
+    }
     function salaryPayslipCell(r) {
       const comp = salaryComponents.get(r.who) || null, entered = payslipEntered(comp), fin = !!(comp && comp.finalizedAt);
       const reimb = payslipReimbursements(r.who, salaryMonth, comp);
       const net = entered ? payslipTotals(comp).net : r.final;
-      return (fin ? '' : '<button class="btn ghost sm" onclick="openPayslipEditor(\'' + r.who + '\')">' + (entered ? 'Edit' : 'Enter') + ' amounts</button> ') +
-        '<button class="btn ghost sm" onclick="downloadPayslip(\'' + r.who + '\',\'partner\')"' + (r.hasCtc || entered ? '' : ' disabled title="Monthly CTC not set"') + '>Download PDF</button>' +
+      const struct = salaryStructure(r, comp);
+      const editLabel = (struct ? 'Edit this month\'s PF / TDS' : (entered ? 'Edit' : 'Enter') + ' payslip amounts') + ' - ' + r.profile.name;
+      // Salary structure (078) in place of the pen; month amounts stay in the detail card.
+      // The buttons wrap onto a second line rather than pushing past the card edge.
+      return '<div class="sal-actions">' + (salaryStructureReady()
+        ? '<button class="btn ghost sm" onclick="openSalaryStructure(\'' + r.who + '\')">Salary structure</button> '
+        : fin ? '' : '<button class="btn ghost sm icon-btn" title="' + esc(editLabel) + '" aria-label="' + esc(editLabel) + '" onclick="openPayslipEditor(\'' + r.who + '\')">' + PENCIL_SVG + '</button> ') +
+        '<button class="btn ghost sm icon-btn" onclick="downloadPayslip(\'' + r.who + '\',\'partner\')"' +
+        (r.hasCtc || entered ? ' title="Download payslip (PDF)" aria-label="Download payslip (PDF) - ' + esc(r.profile.name) + '"' : ' disabled title="Monthly CTC not set" aria-label="Download payslip (PDF) - Monthly CTC not set"') +
+        '>' + SAVE_SVG + '</button>' +
         (CAN.finalizePayroll() ? (fin
           ? ' <button class="btn ghost sm" onclick="openReopenPayroll(\'' + r.who + '\')">Reopen</button>'
-          : ' <button class="btn sm" onclick="openFinalisePayroll(\'' + r.who + '\')"' + (salaryCanFinalise(r) ? '' : ' disabled title="Set the CTC or enter the amounts first"') + '>Finalise</button>') : '') +
+          : ' <button class="btn sm" onclick="openFinalisePayroll(\'' + r.who + '\')"' + (salaryCanFinalise(r) ? '' : ' disabled title="' + (salaryPtMissing(r) ? 'Set the gender first - PT depends on it' : 'Set the CTC or enter the amounts first') + '"') + '>Finalise</button>') : '') + '</div>' +
         (entered ? '<div class="tiny muted">Net salary ' + money(net) + ' (entered)</div>' : '') +
+        (struct ? '<div class="tiny muted">Net salary ' + money(struct.net) + ' (from CTC)</div>' +
+          (struct.ptMissing ? '<div class="tiny" style="color:var(--red)">Gender not set - PT not calculated</div>' : '') : '') +
         (reimb.total ? '<div class="tiny muted">+ ' + money(reimb.total) + ' Expense Reimbursement' + (fin ? '' : ' (approved, not finalised)') + '</div>' : '') +
         '<div class="tiny">' + (fin ? '<span class="tag ok">Finalised ' + fmtShort(String(comp.finalizedAt).slice(0, 10)) + '</span>' : '<span class="tag">Not finalised</span>') + '</div>';
     }
@@ -6015,11 +6140,12 @@
       if (!CAN.finalizePayroll()) return toast("Only Partners can finalise payroll");
       const p = person(who), comp = salaryComponents.get(who) || null;
       const calc = salaryCalculation(p, salaryMonth, salaryPunches);
-      if (!salaryCanFinalise(calc)) return toast(salaryFinalised(who) ? "This payroll is already finalised" : "Set the CTC or enter the payslip amounts first");
+      if (!salaryCanFinalise(calc)) return toast(salaryFinalised(who) ? "This payroll is already finalised"
+        : salaryPtMissing(calc) ? "Set " + p.name + "'s gender first - Professional Tax depends on it" : "Set the CTC or enter the payslip amounts first");
       const d = payslipData(calc, comp);
       modal('<h3>Finalise payroll - ' + esc(p.name) + '</h3>' +
         '<p class="tiny muted" style="margin-bottom:10px">' + esc(monthLabel(salaryMonth)) + '. Once finalised, the payslip is locked: approved claims added later go into the next payroll, or reopen this one to adjust.</p>' +
-        '<table><tbody><tr><td>Net salary</td><td class="r num">' + money(d.net) + '</td></tr>' +
+        '<table><tbody><tr><td>Net salary' + (d.adjustments.length ? ' (after loss of pay)' : '') + '</td><td class="r num">' + money(d.salaryPayable) + '</td></tr>' +
         '<tr><td>Expense Reimbursement (' + d.reimbursementClaims.filter(c => c.status === "approved").length + ' approved claim(s))</td><td class="r num">' + money(d.reimbursement) + '</td></tr>' +
         '<tr><td><strong>Net payable</strong></td><td class="r num"><strong>' + money(d.netPay) + '</strong></td></tr></tbody></table>' +
         '<div class="row"><button class="btn ghost" onclick="closeModal()">Cancel</button>' +
@@ -6132,7 +6258,14 @@
        entered, Total Deductions = sum of the deductions entered, Net Salary =
        Total Earnings - Total Deductions. A blank component is null (not shown as
        an amount) and counts as 0 in the totals. */
-    const PAYSLIP_EARNINGS = [["basic", "Basic Earnings"], ["sa", "SA"], ["la", "LA"], ["ca", "CA"], ["hra", "HRA"]];
+    /* Earnings typed in by hand: the same four as the CTC breakdown (079). LA and
+       CA are no longer offered - they appear only on months that already hold an
+       LA / CA amount, so older payslips keep every rupee they showed. Other
+       Allowance needs database update 078. */
+    const PAYSLIP_EARNINGS = [["basic", "Basic Earnings"], ["hra", "HRA"], ["sa", "Special Allowance"], ["oa", "Other Allowance"]];
+    const PAYSLIP_EARNINGS_OLD = [["la", "LA"], ["ca", "CA"]];
+    const payslipEarningsOf = c => PAYSLIP_EARNINGS.filter(([k]) => k !== "oa" || PAYSLIP_HAS_078 || (c && c.oa != null))
+      .concat(PAYSLIP_EARNINGS_OLD.filter(([k]) => c && c[k] != null));
     const PAYSLIP_DEDUCTIONS = [["tds", "TDS"], ["pf", "PF"], ["pt", "PT"], ["other", "Other Deductions"]];
     const PAYSLIP_MAX = 9999999999.99;        // NUMERIC(12,2)
     const PAYSLIP_COLS_052 = "id,profile_id,salary_month,basic,sa,la,ca,hra,tds,pf,pt,other_deductions,other_deduction_remark,payment_date";
@@ -6140,26 +6273,137 @@
        is finalised) and finalized_at / finalized_by. Until that database update
        is installed the 052 columns are read on their own. */
     let PAYSLIP_HAS_064 = true;
-    const payslipCols = () => PAYSLIP_COLS_052 + (PAYSLIP_HAS_064 ? ",expense_reimbursement,finalized_at,finalized_by" : "");
+    /* 078 adds the CTC breakdown: oa (Other Allowance), structure and the
+       inputs it was calculated from (monthly_ctc, gender). */
+    let PAYSLIP_HAS_078 = true;
+    const payslipCols = () => PAYSLIP_COLS_052 + (PAYSLIP_HAS_064 ? ",expense_reimbursement,finalized_at,finalized_by" : "") +
+      (PAYSLIP_HAS_078 ? ",oa,structure,monthly_ctc,gender" : "");
     const payslipColsMissing = e => !!e && /expense_reimbursement|finalized_(at|by)/.test(e.message || "");
+    const payslipCols078Missing = e => !!e && /\b(oa|structure|monthly_ctc|gender)\b/.test(e.message || "");
+    /* Runs a payroll-row query, leaving out the 078 / 064 columns while those
+       database updates are not installed. */
+    async function payslipQuery(run) {
+      let res = await run();
+      while (res.error) {
+        if (PAYSLIP_HAS_078 && payslipCols078Missing(res.error)) PAYSLIP_HAS_078 = false;
+        else if (PAYSLIP_HAS_064 && payslipColsMissing(res.error)) PAYSLIP_HAS_064 = false;
+        else break;
+        res = await run();
+      }
+      return res;
+    }
     const num2 = v => v == null ? null : +v;
     function payslipComponentsFromRow(r) {
       const c = {
         id: r.id, who: r.profile_id, month: String(r.salary_month).slice(0, 7),
-        basic: num2(r.basic), sa: num2(r.sa), la: num2(r.la), ca: num2(r.ca), hra: num2(r.hra),
+        basic: num2(r.basic), sa: num2(r.sa), la: num2(r.la), ca: num2(r.ca), hra: num2(r.hra), oa: num2(r.oa),
         tds: num2(r.tds), pf: num2(r.pf), pt: num2(r.pt), other: num2(r.other_deductions),
         remark: r.other_deduction_remark || "", paymentDate: r.payment_date || "",
-        reimbursement: +r.expense_reimbursement || 0, finalizedAt: r.finalized_at || null, finalizedBy: r.finalized_by || null
+        reimbursement: +r.expense_reimbursement || 0, finalizedAt: r.finalized_at || null, finalizedBy: r.finalized_by || null,
+        // 078: amounts calculated from the CTC (by the database), with the CTC and gender used
+        structured: r.structure === "ctc_breakdown", ctc: num2(r.monthly_ctc), gender: r.gender || null
       };
       // A finalised attendance-based payslip has a payroll row with no amounts:
       // only a row with at least one amount replaces the attendance-based figures.
-      c.entered = [...PAYSLIP_EARNINGS, ...PAYSLIP_DEDUCTIONS].some(([k]) => c[k] != null);
+      // A CTC-breakdown row (078) is never "entered" - its amounts are calculated.
+      c.entered = !c.structured && [...PAYSLIP_EARNINGS, ...PAYSLIP_EARNINGS_OLD, ...PAYSLIP_DEDUCTIONS].some(([k]) => c[k] != null);
       return c;
+    }
+
+    /* ---------- CTC salary breakdown & Professional Tax (078) ----------
+       Calculated from the Monthly CTC; only PF and TDS are typed in. The same
+       rules and rounding run in the database (payroll_ctc_breakdown /
+       payroll_professional_tax), which stores them on the payroll row - the
+       figures here are the live view of that.
+         Basic Earnings    = 50%   of Monthly CTC
+         HRA               = 25%   of Monthly CTC
+         Special Allowance = 12.5% of Monthly CTC
+         Other Allowance   = 12.5% of Monthly CTC - takes up any paise left by
+                             rounding, so Total Earnings is exactly the CTC
+         Total Deductions  = PF + TDS + PT
+         Net Salary        = Total Earnings - PF - TDS - PT
+       Worked in paise so nothing drifts by floating point. */
+    const STRUCT_EARNINGS = [["basic", "Basic Earnings"], ["hra", "HRA"], ["sa", "Special Allowance"], ["oa", "Other Allowance"]];
+    const STRUCT_DEDUCTIONS = [["pf", "PF"], ["tds", "TDS"], ["pt", "PT (Professional Tax)"]];
+    /* Maharashtra Professional Tax on the Monthly CTC for payroll month `ym`
+       ("YYYY-MM"). null when the gender is not recorded.
+         Male   : up to 7,500 -> 0 ; above 7,500 up to 10,000 -> 175 ;
+                  above 10,000 -> 200 (300 in February)
+         Female : up to 25,000 -> 0 ; above 25,000 -> 200 (300 in February) */
+    function professionalTax(gender, monthlyCtc, ym) {
+      if (gender !== "male" && gender !== "female") return null;
+      const c = cents(monthlyCtc), feb = String(ym || "").slice(5, 7) === "02";
+      if (gender === "male") return c <= 750000 ? 0 : c <= 1000000 ? 175 : feb ? 300 : 200;
+      return c <= 2500000 ? 0 : feb ? 300 : 200;
+    }
+    /* other / remark (082): Other Deductions entered on the salary structure (or
+       for the month), with the remark printed on the payslip. */
+    function ctcBreakdown(ctc, gender, ym, pf, tds, other, remark) {
+      const c = cents(ctc);
+      const basic = Math.round(c / 2), hra = Math.round(c / 4), sa = Math.round(c / 8), oa = c - basic - hra - sa;
+      const pt = professionalTax(gender, ctc, ym);
+      const td = cents(pf) + cents(tds) + cents(pt) + cents(other);
+      return {
+        ctc: c / 100, gender: gender || null, month: ym,
+        basic: basic / 100, hra: hra / 100, sa: sa / 100, oa: oa / 100, totalEarnings: c / 100,
+        pf: cents(pf) / 100, tds: cents(tds) / 100, pt, ptMissing: pt == null,
+        other: cents(other) / 100, remark: cents(other) > 0 ? String(remark || "").trim() : "",
+        totalDeductions: td / 100, net: (c - td) / 100
+      };
+    }
+    /* The CTC breakdown for calc's month (salaryCalculation()), or null when
+       that month keeps one of the earlier payslip kinds:
+         * finalised CTC-breakdown payroll -> exactly the amounts stored when it
+           was finalised (a later change to CTC, gender, PF or TDS never alters it);
+         * partner-typed amounts (052)     -> null, shown as entered (unchanged);
+         * salary record with PF / TDS     -> calculated now, with the month's
+           own PF / TDS when saved on the Salary screen, else the record's;
+         * salary record from before 078   -> null, attendance-based (unchanged).
+       Attendance still applies as before - loss of pay for absent / half days
+       and paid holidays at Monthly CTC / 30 - shown after Net Salary, so the
+       amount paid is Net Salary less loss of pay. */
+    function salaryStructure(calc, comp) {
+      const rec = calc.record;
+      let s;
+      if (comp && comp.structured && (comp.finalizedAt || !(rec && rec.structured))) {
+        const te = cents(comp.basic) + cents(comp.hra) + cents(comp.sa) + cents(comp.oa);
+        const td = cents(comp.pf) + cents(comp.tds) + cents(comp.pt) + cents(comp.other);
+        s = {
+          ctc: comp.ctc, gender: comp.gender, month: calc.month, basic: comp.basic, hra: comp.hra, sa: comp.sa, oa: comp.oa,
+          totalEarnings: te / 100, pf: comp.pf, tds: comp.tds, pt: comp.pt, ptMissing: comp.pt == null,
+          other: cents(comp.other) / 100, remark: cents(comp.other) > 0 ? String(comp.remark || "").trim() : "",
+          totalDeductions: td / 100, net: (te - td) / 100, stored: true
+        };
+      } else if (payslipEntered(comp) || !rec || !rec.structured) {
+        return null;
+      } else {
+        const own = !!(comp && comp.structured);
+        // 082: the month's own Other Deductions when saved for it, else the salary record's (as the database does)
+        const ownOther = own && comp.other != null;
+        s = ctcBreakdown(rec.ctc, calc.profile.gender, calc.month, own ? comp.pf : rec.pf, own ? comp.tds : rec.tds,
+          ownOther ? comp.other : rec.other, ownOther ? comp.remark : rec.remark);
+        s.stored = false; s.monthPfTds = own;
+      }
+      const dailyC = cents(s.totalEarnings) / 30, netC = cents(s.net);
+      let lopC = Math.round(calc.absent * dailyC + calc.half * dailyC / 2), holC = Math.round(calc.holidayPaidDays * dailyC);
+      let payC = netC - lopC + holC;
+      if (calc.fullAbsence) { lopC = Math.max(0, netC); holC = 0; payC = 0; }   // nothing is paid for a month fully absent
+      if (payC < 0) { lopC = Math.max(0, netC + holC); payC = 0; }                // never a negative salary
+      s.lossOfPay = lopC / 100; s.holidayEarning = holC / 100; s.payable = payC / 100;
+      return s;
+    }
+    /* Absence deduction, holiday earning and final salary of a Salary-screen
+       row: the CTC breakdown's (078) when it applies, else the existing
+       attendance-based figures. */
+    function salaryRowFigures(r, comp) {
+      const s = salaryStructure(r, comp);
+      return s ? { s, absence: s.lossOfPay, holiday: s.holidayEarning, final: s.payable }
+        : { s: null, absence: r.absenceDeduction + r.halfDeduction, holiday: r.holidayEarning, final: r.final };
     }
     const payslipEntered = comp => !!(comp && comp.entered);
     const cents = n => Math.round((+n || 0) * 100);
     function payslipTotals(c) {
-      const gross = PAYSLIP_EARNINGS.reduce((a, [k]) => a + cents(c[k]), 0);
+      const gross = [...PAYSLIP_EARNINGS, ...PAYSLIP_EARNINGS_OLD].reduce((a, [k]) => a + cents(c[k]), 0);
       const ded = PAYSLIP_DEDUCTIONS.reduce((a, [k]) => a + cents(c[k]), 0);
       return { gross: gross / 100, totalDeductions: ded / 100, net: (gross - ded) / 100 };
     }
@@ -6174,8 +6418,7 @@
           .eq("organization_id", ORG_ID).eq("salary_month", ym + "-01");
         return profileId ? q.eq("profile_id", profileId) : q;
       };
-      let { data, error } = await run();
-      if (payslipColsMissing(error) && PAYSLIP_HAS_064) { PAYSLIP_HAS_064 = false; ({ data, error } = await run()); }
+      const { data, error } = await payslipQuery(run);
       if (error) { console.warn("[payslip] components not available", error); return new Map(); }
       return new Map(data.map(r => [r.profile_id, payslipComponentsFromRow(r)]));
     }
@@ -6217,10 +6460,21 @@
     function payslipData(calc, comp) {
       const p = calc.profile;
       const companyId = (calc.record && calc.record.companyId) || p.companyId;
-      let earnings, deductions, gross, totalDeductions, net, remark = "";
+      let earnings, deductions, gross, totalDeductions, net, remark = "", payable = null, adjustments = [];
       const entered = payslipEntered(comp);
-      if (entered) {
-        earnings = PAYSLIP_EARNINGS.map(([k, l]) => [l, comp[k]]);
+      const s = salaryStructure(calc, comp);   // CTC breakdown (078), or null for the earlier payslip kinds
+      if (s) {
+        earnings = STRUCT_EARNINGS.map(([k, l]) => [l, s[k]]);
+        deductions = STRUCT_DEDUCTIONS.map(([k, l]) => [l, s[k]]);   // PT null (gender not recorded) prints "-"
+        if (s.other > 0) { deductions.push(["Other Deductions", s.other]); remark = s.remark; }   // 082, with its remark
+        gross = s.totalEarnings; totalDeductions = s.totalDeductions; net = s.net;
+        // attendance, after Net Salary (Net Salary itself is always Total Earnings - PF - TDS - PT)
+        if (s.lossOfPay) adjustments.push(["Loss of pay - " + (calc.fullAbsence ? "absent the entire month"
+          : [calc.absent ? calc.absent + " day" + (calc.absent === 1 ? "" : "s") + " absent" : "", calc.half ? calc.half + " half day" + (calc.half === 1 ? "" : "s") : ""].filter(Boolean).join(", ")), -s.lossOfPay]);
+        if (s.holidayEarning) adjustments.push(["Holidays worked (" + calc.holidayPaidDays + " day" + (calc.holidayPaidDays === 1 ? "" : "s") + ")", s.holidayEarning]);
+        payable = s.payable;
+      } else if (entered) {
+        earnings = payslipEarningsOf(comp).map(([k, l]) => [l, comp[k]]);
         deductions = PAYSLIP_DEDUCTIONS.map(([k, l]) => [l, comp[k]]);
         remark = String(comp.remark || "").trim();
         ({ gross, totalDeductions, net } = payslipTotals(comp));
@@ -6232,6 +6486,7 @@
         if (calc.half) deductions.push(["Loss of pay - half days (" + calc.half + ")", calc.halfDeduction]);
         gross = earnings.reduce((a, [, v]) => a + v, 0); totalDeductions = deductions.reduce((a, [, v]) => a + v, 0); net = calc.final;
       }
+      if (payable == null) payable = net;          // the salary actually paid, before any reimbursement
       // Expense Reimbursement: its own earning line, added to Total Earnings and
       // the net amount payable, but never to the salary figures (gross / net
       // salary, which the salary report and statutory amounts use).
@@ -6245,12 +6500,16 @@
         month: calc.month, period: monthLabel(calc.month), periodFrom: first, periodTo: last,
         paymentDate: comp && comp.paymentDate ? comp.paymentDate : "",
         manual: entered, earnings, deductions, otherRemark: remark,
-        showRemark: entered && (remark !== "" || (+comp.other || 0) > 0),
+        showRemark: s ? s.other > 0 : entered && (remark !== "" || (+comp.other || 0) > 0),
         gross, totalDeductions, net,              // salary only - no reimbursement
+        // 078 CTC breakdown: structure, Basic, the attendance lines after Net Salary,
+        // and the salary paid (= net for every other kind of payslip)
+        structured: !!s, structure: s, basicAmount: s ? s.basic : entered ? comp.basic : (earnings[0] || [])[1],
+        monthlyCtc: s ? s.ctc : null, ptMissing: !!(s && s.ptMissing), adjustments, salaryPayable: payable,
         reimbursement: reimb.total, reimbursementClaims: reimb.claims,
         reimbursementPending: !reimb.finalized && reimb.pending.length > 0,
         totalEarnings: (cents(gross) + cents(reimb.total)) / 100,
-        netPay: (cents(net) + cents(reimb.total)) / 100,
+        netPay: (cents(payable) + cents(reimb.total)) / 100,
         finalized: !!(comp && comp.finalizedAt), finalizedAt: comp ? comp.finalizedAt : null,
         // the attendance-based figure is provisional mid-month; partner-entered amounts are not
         provisional: !entered && calc.month === TODAY.slice(0, 7),
@@ -6262,6 +6521,22 @@
     }
 
     const payslipAmount = v => v == null || v === "" ? "-" : "₹" + moneyFull(v);
+    // What Total Deductions is made of on a CTC-breakdown payslip (Other only when there is any - 082)
+    const structDeductionsLabel = d => "PF + TDS + PT" + (d.structure && d.structure.other > 0 ? " + Other" : "");
+    /* CTC breakdown (078): Net Salary = Total Earnings - Total Deductions, then
+       any attendance lines and the salary paid. */
+    function payslipNetSalaryHTML(d) {
+      return '<div class="ps-sec">Net salary</div><table><tbody>' +
+        '<tr><td>Total Earnings (Monthly CTC ₹' + moneyFull(d.monthlyCtc) + ')</td><td class="r">₹' + moneyFull(d.gross) + '</td></tr>' +
+        '<tr><td>Less: Total Deductions (' + structDeductionsLabel(d) + ')</td><td class="r">−₹' + moneyFull(d.totalDeductions) + '</td></tr>' +
+        '<tr class="ps-total"><td>Net Salary</td><td class="r">₹' + moneyFull(d.net) + '</td></tr>' +
+        (d.adjustments.length
+          ? d.adjustments.map(([l, v]) => '<tr><td>' + esc(l) + '</td><td class="r">' + (v < 0 ? '−₹' + moneyFull(-v) : '+₹' + moneyFull(v)) + '</td></tr>').join("") +
+          '<tr class="ps-total"><td>Salary payable after attendance</td><td class="r">₹' + moneyFull(d.salaryPayable) + '</td></tr>'
+          : '') +
+        (d.ptMissing ? '<tr><td colspan="2" class="ps-remark">PT not calculated - gender is not recorded for this employee.</td></tr>' : '') +
+        '</tbody></table>';
+    }
     function payslipHTML(d) {
       const rows = (list, empty) => list.length
         ? list.map(([l, v]) => '<tr><td>' + esc(l) + '</td><td class="r">' + payslipAmount(v) + '</td></tr>').join("")
@@ -6285,19 +6560,263 @@
         '<table><thead><tr><th>Particulars</th><th class="r">Amount (₹)</th></tr></thead><tbody>' + rows(d.deductions, "No deductions") +
         (d.showRemark ? '<tr><td>Remark for Other Deductions</td><td class="ps-remark">' + esc(d.otherRemark || "-") + '</td></tr>' : '') +
         '<tr class="ps-total"><td>Total Deductions</td><td class="r">₹' + moneyFull(d.totalDeductions) + '</td></tr></tbody></table>' +
+        (d.structured ? payslipNetSalaryHTML(d) : '') +
         '<div class="ps-net"><div class="ps-net-label">' + (d.reimbursement > 0 ? 'NET PAYABLE (INCL. EXPENSE REIMBURSEMENT)' : 'NET SALARY PAYABLE') +
         '</div><div class="ps-net-amt">₹' + moneyFull(d.netPay) + '</div></div>' +
         '<div class="ps-words"><strong>Amount in words:</strong> ' + esc(amountInWords(d.netPay)) + '</div>' +
         '<div class="ps-sec">Attendance summary</div>' +
         '<div class="ps-att">' + d.attendance.map(([l, v]) => '<div><span>' + esc(l) + '</span><strong>' + esc(String(v)) + '</strong></div>').join("") + '</div>' +
+        '<div class="ps-foot">This is a computer-generated payslip.</div>' +
         '</div>';
     }
 
     /* Partner dialog: enter / overwrite the month's payslip amounts. */
+    /* ---------- Salary structure (078) - Salary screen, partners only ----------
+       The employee's standing monthly PF and TDS, typed in, with the CTC
+       breakdown calculated live (PT for the month being viewed). Saved on the
+       salary record in force from the first day of that month (or from the
+       record's own date if it starts later in the month) until the next salary
+       change - so a record from before 078 switches to the breakdown from this
+       month, and earlier months keep their payslips. The Monthly CTC and the
+       gender are changed on Team -> Edit. */
+    function salaryStructureFrom(who) {
+      const [first, last] = monthRange(salaryMonth), rec = salaryRecordAt(who, last);
+      return { rec, effective: rec && rec.effective > first ? rec.effective : first };
+    }
+    /* One line of a salary breakdown: label, a short muted note, amount. */
+    const bdRow = (l, v, note) => '<tr><td>' + esc(l) + (note ? ' <span class="tiny muted">' + esc(note) + '</span>' : '') +
+      '</td><td class="r num">' + (v == null ? '-' : money(v)) + '</td></tr>';
+    const bdTotal = (l, v) => '<tr><td><strong>' + esc(l) + '</strong></td><td class="r num"><strong>' + money(v) + '</strong></td></tr>';
+    const bdHead = (title, note) => '<div class="eyebrow" style="margin-bottom:4px">' + title + '</div>' +
+      '<div class="tiny muted" style="margin-bottom:6px">' + note + '</div>';
+    function breakdownTablesHTML(b) {
+      return '<div class="grid g2" style="gap:24px;align-items:start">' +
+        '<div>' + bdHead("Earnings", "Calculated from the Monthly CTC") + '<table><tbody>' +
+        bdRow("Basic Earnings", b.basic, "50%") + bdRow("HRA", b.hra, "25%") +
+        bdRow("Special Allowance", b.sa, "12.5%") + bdRow("Other Allowance", b.oa, "12.5%") +
+        bdTotal("Total Earnings", b.totalEarnings) + '</tbody></table></div>' +
+        '<div>' + bdHead("Deductions", "PF, TDS and Other entered by you · PT calculated") + '<table><tbody>' +
+        bdRow("PF", b.pf) + bdRow("TDS", b.tds) + bdRow("PT", b.pt, b.ptMissing ? "gender not set" : monthLabel(b.month)) +
+        (b.other > 0 || SALARY_HAS_082 ? bdRow("Other Deductions", b.other || 0, b.remark) : '') +
+        bdTotal("Total Deductions", b.totalDeductions) + '</tbody></table></div></div>' +
+        '<table style="margin-top:14px"><tbody>' + bdTotal("Net Salary", b.net) + '</tbody></table>';
+    }
+    function openSalaryStructure(who) {
+      if (!CAN.viewSalary()) return toast("Salary is available to Partners only");
+      if (!salaryStructureReady()) return toast("Install database update 078 first");
+      const p = person(who), { rec, effective } = salaryStructureFrom(who);
+      if (!rec) return toast("Set " + p.name + "'s Monthly CTC first (Team -> Edit)");
+      const amt = (k, l) => '<label class="field" style="margin:0"><span>' + l + ' per month (₹)</span>' +
+        '<input type="number" id="ss_' + k + '" min="0" max="' + PAYSLIP_MAX + '" step="0.01" inputmode="decimal" value="' + (rec.structured ? rec[k] : 0) + '" oninput="salaryStructureSync(\'' + who + '\')"></label>';
+      const kv = (l, v) => '<div><div class="eyebrow">' + l + '</div><div style="margin-top:4px;font-weight:600">' + v + '</div></div>';
+      modal('<h3>Salary structure - ' + esc(p.name) + '</h3>' +
+        '<div class="grid g3" style="gap:12px;margin:10px 0 6px">' +
+        kv("Monthly CTC", money(rec.ctc)) +
+        kv("Gender", p.gender ? esc(genderLabel(p.gender)) : '<span style="color:var(--red)">Not set</span>') +
+        kv("Applies from", esc(fmtDate(effective))) + '</div>' +
+        '<div class="grid g2" style="gap:12px;margin-bottom:16px">' + amt("pf", "PF") + amt("tds", "TDS") + '</div>' +
+        (SALARY_HAS_082
+          ? '<div class="grid g2" style="gap:12px;margin-bottom:16px;align-items:start">' +
+            '<label class="field" style="margin:0"><span>Other deductions per month (₹)</span>' +
+            '<input type="number" id="ss_other" min="0" max="' + PAYSLIP_MAX + '" step="0.01" inputmode="decimal" value="' + (rec.structured ? rec.other || 0 : 0) + '" oninput="salaryStructureSync(\'' + who + '\')"></label>' +
+            '<label class="field" style="margin:0"><span id="ss_remarkLabel">Remark for other deductions</span>' +
+            '<textarea id="ss_remark" rows="2" maxlength="500" placeholder="Why is this amount deducted? Shown on the payslip." oninput="salaryStructureSync(\'' + who + '\')">' +
+            esc(rec.structured ? rec.remark || "" : "") + '</textarea></label></div>'
+          : '') +
+        '<div id="ss_manual"></div>' +
+        '<div id="ss_breakdown"></div>' +
+        '<p class="tiny" id="ss_err" style="color:var(--red);margin-top:8px" hidden></p>' +
+        '<div class="row"><button class="btn ghost" onclick="closeModal()">Cancel</button>' +
+        '<button class="btn" id="ss_save" onclick="saveSalaryStructure(\'' + who + '\')">Save</button></div>', "wide");
+      salaryStructureSync(who);
+      loadStructureConflicts(who, effective);
+    }
+    /* Payslips with amounts typed in by hand (052) take priority over the salary
+       structure for their month, so a month with both would show the typed
+       amounts. The dialog lists those months from the structure's start date and
+       offers to remove the typed amounts (not possible once finalised - those
+       payrolls must be reopened first). */
+    let SS_CONFLICTS = { who: null, rows: [] };
+    async function loadStructureConflicts(who, effective) {
+      SS_CONFLICTS = { who: null, rows: [] };
+      const { data, error } = await payslipQuery(() => supabase.from("employee_payslip_components").select(payslipCols())
+        .eq("organization_id", ORG_ID).eq("profile_id", who).gte("salary_month", effective.slice(0, 7) + "-01").order("salary_month"));
+      const box = $("#ss_manual");
+      if (!box) return;
+      if (error) { console.warn("[salary structure] typed payslips not checked -", error.message); return; }
+      const typed = (data || []).map(payslipComponentsFromRow).filter(c => c.entered);
+      const open = typed.filter(c => !c.finalizedAt), fin = typed.filter(c => c.finalizedAt);
+      SS_CONFLICTS = { who, rows: open };
+      const list = rows => rows.map(c => esc(monthLabel(c.month)) + ' (net ' + money(payslipTotals(c).net) + ')').join(", ");
+      box.innerHTML = (open.length
+        ? '<div class="auth-alert bad" style="margin:0 0 14px">Amounts were entered by hand for ' + list(open) + '. Hand-entered amounts take priority over the salary structure on ' +
+          (open.length === 1 ? 'that payslip' : 'those payslips') + '.' +
+          '<label style="display:flex;gap:8px;align-items:flex-start;margin-top:8px;cursor:pointer"><input type="checkbox" id="ss_replace" checked style="margin-top:3px">' +
+          '<span>Replace them with this salary structure (removes the hand-entered amounts' + (open.some(c => c.paymentDate) ? ' and their date of payment' : '') + ')</span></label></div>'
+        : '') +
+        (fin.length ? '<p class="tiny" style="color:var(--red);margin:0 0 14px">' + list(fin) + ' ' + (fin.length === 1 ? 'is' : 'are') +
+          ' finalised with hand-entered amounts. Reopen that payroll and remove the amounts to use this structure.</p>' : '');
+    }
+    function salaryStructureRead() {
+      const out = { error: "" };
+      [["pf", "PF"], ["tds", "TDS"]].forEach(([k, l]) => {
+        const raw = ($("#ss_" + k).value || "").trim(), n = raw === "" ? 0 : Number(raw);
+        if (!isFinite(n) || n < 0 || n > PAYSLIP_MAX) { out.error = out.error || l + " must be an amount of 0 or more"; out[k] = 0; }
+        else out[k] = Math.round(n * 100) / 100;
+      });
+      readOtherDeduction(out, "ss_");
+      return out;
+    }
+    /* Other Deductions + remark (082) from a dialog's <prefix>other / <prefix>remark
+       fields into out.other / out.remark (0 and "" when the fields are not shown).
+       A remark is required when the amount is above 0 - it is printed on the payslip. */
+    function readOtherDeduction(out, prefix) {
+      const el = $("#" + prefix + "other"), rm = $("#" + prefix + "remark");
+      out.other = 0; out.remark = "";
+      if (!el) return out;
+      const raw = (el.value || "").trim(), n = raw === "" ? 0 : Number(raw);
+      if (!isFinite(n) || n < 0 || n > PAYSLIP_MAX) out.error = out.error || "Other deductions must be an amount of 0 or more";
+      else out.other = Math.round(n * 100) / 100;
+      out.remark = rm ? (rm.value || "").trim() : "";
+      if (out.other > 0 && !out.remark) out.error = out.error || "A remark is required when Other deductions is more than ₹0";
+      const lab = $("#" + prefix + "remarkLabel");
+      if (lab) lab.textContent = "Remark for other deductions" + (out.other > 0 ? " (required)" : "");
+      return out;
+    }
+    function salaryStructureSync(who) {
+      const box = $("#ss_breakdown"); if (!box) return;
+      const { rec } = salaryStructureFrom(who), v = salaryStructureRead(), p = person(who);
+      const b = ctcBreakdown(rec.ctc, p.gender, salaryMonth, v.pf, v.tds, v.other, v.remark);
+      box.innerHTML = breakdownTablesHTML(b) + (b.ptMissing ? '<p class="tiny" style="color:var(--red);margin-top:8px">PT cannot be calculated until the gender is set (Team -> Edit).</p>' : '');
+      const e = $("#ss_err"); e.hidden = !v.error; e.textContent = v.error;
+    }
+    async function saveSalaryStructure(who) {
+      if (!CAN.viewSalary()) return toast("Salary is available to Partners only");
+      const v = salaryStructureRead();
+      if (v.error) return toast(v.error);
+      const { rec, effective } = salaryStructureFrom(who);
+      if (!rec) return toast("Set the Monthly CTC first (Team -> Edit)");
+      const btn = $("#ss_save"); if (btn) { btn.disabled = true; btn.textContent = "Saving…"; }
+      // Same CTC and company as the record in force; only PF / TDS are new.
+      const { data, error } = await supabase.from("employee_salary_history").upsert({
+        organization_id: ORG_ID, profile_id: who, company_id: rec.companyId, monthly_ctc: rec.ctc,
+        effective_from: effective, created_by: me, pf: v.pf, tds: v.tds,
+        ...(SALARY_HAS_082 ? { other_deductions: v.other, other_deduction_remark: v.other > 0 ? v.remark : null } : {})
+      }, { onConflict: "profile_id,effective_from" }).select(salaryCols()).single();
+      if (error) { if (btn) { btn.disabled = false; btn.textContent = "Save"; } return toast("Not saved - " + error.message); }
+      SALARY_HISTORY = SALARY_HISTORY.filter(s => !(s.who === who && s.effective === data.effective_from));
+      SALARY_HISTORY.push(mapSalaryRow(data));
+      if (who === me) {
+        MY_SALARY_HISTORY = MY_SALARY_HISTORY.filter(s => s.effective !== data.effective_from);
+        MY_SALARY_HISTORY.push(mapSalaryRow(data));
+      }
+      // Hand-entered payslips from that date on, when the partner chose to replace them.
+      let note = "";
+      const replace = $("#ss_replace"), ids = SS_CONFLICTS.who === who ? SS_CONFLICTS.rows.map(c => c.id) : [];
+      if (replace && replace.checked && ids.length) {
+        const del = await supabase.from("employee_payslip_components").delete().in("id", ids);
+        if (del.error) note = " The hand-entered amounts could not be removed (" + del.error.message + ") - remove them from the employee's Payslip amounts.";
+        else note = " Hand-entered amounts replaced for " + ids.length + " month" + (ids.length === 1 ? "" : "s") + ".";
+        salaryComponents = await loadPayslipComponents(salaryMonth);
+      }
+      closeModal(); render();
+      toast("Salary structure saved for " + person(who).name + "." + note);
+    }
+
+    /* CTC breakdown month (078): earnings and PT are calculated and shown
+       read-only; only this month's PF and TDS can be changed (prefilled from
+       the employee's salary record). The database recalculates the rest. */
+    function openStructuredPayslipEditor(who, calc, comp, s) {
+      const p = person(who), locked = !!(comp && comp.finalizedAt);
+      const ro = (l, v, id) => '<tr><td>' + esc(l) + '</td><td class="r num"' + (id ? ' id="' + id + '"' : '') + '>' + payslipAmount(v) + '</td></tr>';
+      const input = (k, l) => '<label class="field" style="margin:0"><span>' + l + ' this month (₹)</span>' +
+        '<input type="number" id="psc_' + k + '" min="0" max="' + PAYSLIP_MAX + '" step="0.01" inputmode="decimal" value="' + (s[k] || 0) + '"' +
+        (locked ? ' disabled' : '') + ' oninput="structuredEditorSync(\'' + who + '\')"></label>';
+      modal('<h3>Salary - ' + esc(p.name) + '</h3>' +
+        '<p class="tiny muted" style="margin-bottom:12px">' + esc(monthLabel(salaryMonth)) + ' · Monthly CTC ' + money(s.ctc) +
+        (s.gender ? ' · ' + esc(genderLabel(s.gender)) : '') + '. Earnings and PT are calculated from the CTC' +
+        (s.stored ? ' and were fixed when this payroll was finalised' : '') + '; PF and TDS are entered by you' +
+        (s.monthPfTds || s.stored ? '' : ' (from the employee\'s salary record - change them here for this month only)') + '.</p>' +
+        (locked ? '<p class="tiny" style="margin-bottom:12px;color:var(--red)">This payroll is finalised - only the date of payment can be changed. Reopen it from the Salary screen to change PF or TDS.</p>' : '') +
+        bdHead("Earnings", "Calculated from the Monthly CTC") + '<table><tbody>' +
+        STRUCT_EARNINGS.map(([k, l]) => ro(l, s[k])).join("") +
+        '<tr class="ps-total"><td><strong>Total Earnings</strong></td><td class="r num"><strong>' + payslipAmount(s.totalEarnings) + '</strong></td></tr></tbody></table>' +
+        '<div style="margin-top:16px">' + bdHead("Deductions", "PF, TDS and Other entered by you · PT calculated") + '</div>' +
+        '<div class="grid g2" style="gap:12px">' + input("pf", "PF") + input("tds", "TDS") + '</div>' +
+        (SALARY_HAS_082
+          ? '<div class="grid g2" style="gap:12px;margin-top:10px;align-items:start">' + input("other", "Other deductions") +
+            '<label class="field" style="margin:0"><span id="psc_remarkLabel">Remark for other deductions</span>' +
+            '<textarea id="psc_remark" rows="2" maxlength="500" placeholder="Why is this amount deducted? Shown on the payslip."' + (locked ? ' disabled' : '') +
+            ' oninput="structuredEditorSync(\'' + who + '\')">' + esc(s.remark || "") + '</textarea></label></div>'
+          : '') +
+        '<table style="margin-top:6px"><tbody>' + ro("PT (Professional Tax)", s.pt, "psc_pt") +
+        '<tr><td>Total Deductions</td><td class="r num" id="psc_ded"></td></tr>' +
+        '<tr><td><strong>Net Salary</strong></td><td class="r num"><strong id="psc_net"></strong></td></tr></tbody></table>' +
+        (s.ptMissing ? '<p class="tiny" style="color:var(--red);margin-top:8px">PT cannot be calculated: ' + esc(p.name) + '\'s gender is not recorded. Set it with Edit on the Team page.</p>' : '') +
+        '<label class="field" style="margin-top:10px"><span>Date of payment (optional)</span><input type="date" id="psc_paymentDate" value="' + esc((comp && comp.paymentDate) || "") + '"></label>' +
+        '<p class="tiny" id="psc_err" style="color:var(--red);margin-top:8px" hidden></p>' +
+        '<div class="row">' + (comp && comp.structured && !locked ? '<button class="btn ghost" style="margin-right:auto" onclick="clearPayslipComponents(\'' + who + '\')">Use salary record PF / TDS</button>' : '') +
+        '<button class="btn ghost" onclick="closeModal()">Cancel</button>' +
+        '<button class="btn" id="psc_save" onclick="saveStructuredPayslip(\'' + who + '\')"' + (s.ptMissing && !locked ? ' disabled' : '') + '>Save</button></div>', "wide");
+      structuredEditorSync(who);
+    }
+    /* Reads PF / TDS from the dialog: {pf, tds, error}. */
+    function structuredEditorRead() {
+      const out = { error: "" };
+      [["pf", "PF"], ["tds", "TDS"]].forEach(([k, l]) => {
+        const raw = ($("#psc_" + k).value || "").trim(), n = raw === "" ? 0 : Number(raw);
+        if (!isFinite(n) || n < 0) { out.error = out.error || l + " must be an amount of 0 or more"; out[k] = 0; return; }
+        if (n > PAYSLIP_MAX) { out.error = out.error || l + " is too large"; out[k] = 0; return; }
+        out[k] = Math.round(n * 100) / 100;
+      });
+      readOtherDeduction(out, "psc_");
+      return out;
+    }
+    function structuredEditorSync(who) {
+      if (!$("#psc_net")) return;
+      const calc = salaryCalculation(person(who), salaryMonth, salaryPunches);
+      const s = salaryStructure(calc, salaryComponents.get(who) || null);
+      if (!s) return;
+      const v = structuredEditorRead();
+      const td = cents(v.pf) + cents(v.tds) + cents(s.pt) + cents($("#psc_other") ? v.other : s.other);
+      $("#psc_ded").textContent = "₹" + moneyFull(td / 100);
+      $("#psc_net").textContent = "₹" + moneyFull((cents(s.totalEarnings) - td) / 100);
+      const e = $("#psc_err"); e.hidden = !v.error; e.textContent = v.error;
+    }
+    async function saveStructuredPayslip(who) {
+      if (!CAN.viewSalary()) return toast("Only Partners can change salary");
+      const existing = salaryComponents.get(who) || null, ym = salaryMonth;
+      const paymentDate = $("#psc_paymentDate").value || "";
+      if (paymentDate && !validISODate(paymentDate)) return toast("Choose a valid date of payment");
+      const v = structuredEditorRead();
+      if (v.error && !(existing && existing.finalizedAt)) return toast(v.error);
+      // The database (078) calculates Basic, HRA, the allowances and PT from the
+      // salary record and gender; only PF, TDS and the payment date are sent.
+      const payload = existing && existing.finalizedAt
+        ? { payment_date: paymentDate || null, updated_by: me, updated_at: new Date().toISOString() }
+        : { structure: "ctc_breakdown", pf: v.pf, tds: v.tds, payment_date: paymentDate || null, updated_by: me, updated_at: new Date().toISOString(),
+            ...(SALARY_HAS_082 ? { other_deductions: v.other, other_deduction_remark: v.other > 0 ? v.remark : null } : {}) };
+      const btn = $("#psc_save"); if (btn) { btn.disabled = true; btn.textContent = "Saving…"; }
+      const res = existing
+        ? await supabase.from("employee_payslip_components").update(payload).eq("id", existing.id).select(payslipCols()).single()
+        : await supabase.from("employee_payslip_components").insert({
+          ...payload, organization_id: ORG_ID, profile_id: who, salary_month: ym + "-01", created_by: me
+        }).select(payslipCols()).single();
+      if (res.error) {
+        if (btn) { btn.disabled = false; btn.textContent = "Save"; }
+        return toast("Not saved - " + res.error.message);
+      }
+      if (salaryMonth === ym) salaryComponents.set(who, payslipComponentsFromRow(res.data));
+      closeModal(); render();
+      toast("Salary saved for " + person(who).name);
+    }
+
     function openPayslipEditor(who) {
       if (!CAN.viewSalary()) return toast("Only Partners can enter payslip amounts");
       const p = person(who), c = salaryComponents.get(who) || {};
       const calc = salaryCalculation(p, salaryMonth, salaryPunches);
+      const struct = salaryStructure(calc, salaryComponents.get(who) || null);
+      if (struct) return openStructuredPayslipEditor(who, calc, salaryComponents.get(who) || null, struct);
       const locked = !!c.finalizedAt;   // 064: only the date of payment can change on a finalised payroll
       const field = ([k, l]) => '<label class="field" style="margin:0"><span>' + esc(l) + ' (₹)</span>' +
         '<input type="number" id="psc_' + k + '" min="0" max="' + PAYSLIP_MAX + '" step="0.01" inputmode="decimal" placeholder="Blank if not applicable" ' + (locked ? 'disabled ' : '') +
@@ -6308,7 +6827,7 @@
         (calc.hasCtc ? ' · Monthly CTC on record ' + money(calc.ctc) + ' (for reference - not filled in automatically)' : '') +
         '. Enter each amount yourself; only the totals are added up. Expense Reimbursement is added separately from approved claims when the payroll is finalised.</p>' +
         (locked ? '<p class="tiny" style="margin-bottom:12px;color:var(--red)">This payroll is finalised - only the date of payment can be changed. Reopen it from the Salary screen to change the amounts.</p>' : '') +
-        '<div class="eyebrow" style="margin-bottom:6px">Earnings</div>' + grid(PAYSLIP_EARNINGS) +
+        '<div class="eyebrow" style="margin-bottom:6px">Earnings</div>' + grid(payslipEarningsOf(c)) +
         '<div class="eyebrow" style="margin:14px 0 6px">Deductions</div>' + grid(PAYSLIP_DEDUCTIONS) +
         '<label class="field" style="margin-top:10px"><span id="psc_remarkLabel">Remark for Other Deductions</span>' +
         '<textarea id="psc_remark" rows="2" maxlength="500" placeholder="Why is this amount being deducted?" oninput="payslipEditorSync()"' + (locked ? ' disabled' : '') + '>' + esc(c.remark || "") + '</textarea></label>' +
@@ -6326,8 +6845,10 @@
     /* Reads the dialog. Returns {values, error}; blank -> null. */
     function payslipEditorRead() {
       const values = {}; let error = "";
-      [...PAYSLIP_EARNINGS, ...PAYSLIP_DEDUCTIONS].forEach(([k, l]) => {
-        const raw = ($("#psc_" + k).value || "").trim();
+      [...PAYSLIP_EARNINGS, ...PAYSLIP_EARNINGS_OLD, ...PAYSLIP_DEDUCTIONS].forEach(([k, l]) => {
+        const el = $("#psc_" + k);                 // fields not shown (LA / CA, OA before 078) stay blank
+        if (!el) { values[k] = null; return; }
+        const raw = (el.value || "").trim();
         if (raw === "") { values[k] = null; return; }
         const n = Number(raw);
         if (!isFinite(n) || n < 0) { error = error || l + " must be a positive amount, 0 or blank"; values[k] = null; return; }
@@ -6358,6 +6879,7 @@
       const payload = existing && existing.finalizedAt
         ? { payment_date: values.paymentDate || null, updated_by: me, updated_at: new Date().toISOString() } : {
         basic: values.basic, sa: values.sa, la: values.la, ca: values.ca, hra: values.hra,
+        ...(PAYSLIP_HAS_078 ? { oa: values.oa } : {}),
         tds: values.tds, pf: values.pf, pt: values.pt, other_deductions: values.other,
         other_deduction_remark: values.remark || null, payment_date: values.paymentDate || null,
         updated_by: me, updated_at: new Date().toISOString(),
@@ -6381,6 +6903,12 @@
       if (!CAN.viewSalary()) return;
       if (!salaryComponents.get(who)) return closeModal();
       if (salaryFinalised(who)) return toast("This payroll is finalised - reopen it first");
+      if (salaryComponents.get(who).structured)   // 078: back to the salary record's PF / TDS
+        return modal('<h3>Use the salary record\'s PF and TDS?</h3>' +
+          '<p style="margin-top:8px">The PF and TDS entered for ' + esc(person(who).name) + ' (' + esc(monthLabel(salaryMonth)) + ') will be removed; ' +
+          'this month will use the PF and TDS on their salary record again.</p>' +
+          '<div class="row"><button class="btn ghost" onclick="openPayslipEditor(\'' + who + '\')">Back</button>' +
+          '<button class="btn" onclick="confirmClearPayslipComponents(\'' + who + '\')">Remove</button></div>');
       modal('<h3>Remove payslip amounts?</h3>' +
         '<p style="margin-top:8px">The amounts entered for ' + esc(person(who).name) + ' (' + esc(monthLabel(salaryMonth)) + ') will be removed. ' +
         'Their payslip will show the attendance-based salary again.</p>' +
@@ -6537,6 +7065,12 @@
       amountTable("Earnings", d.earnings.length ? d.earnings : [["-", 0]], "Total Earnings", d.totalEarnings);
       amountTable("Deductions", d.deductions.length ? d.deductions : [["No deductions", 0]], "Total Deductions", d.totalDeductions,
         d.showRemark ? d.otherRemark : null);
+      // 078 CTC breakdown: Net Salary = Total Earnings - Total Deductions, then attendance
+      if (d.structured) {
+        const lines = [["Total Earnings (Monthly CTC)", d.gross], ["Less: Total Deductions (" + structDeductionsLabel(d) + ")", -d.totalDeductions]]
+          .concat(d.adjustments.length ? [["Net Salary", d.net]].concat(d.adjustments) : []);
+        amountTable("Net salary", lines, d.adjustments.length ? "Salary payable after attendance" : "Net Salary", d.salaryPayable);
+      }
       const hasReimb = d.reimbursement > 0;
 
       // ---- net pay: double-weight black border, no fill ----
@@ -6572,15 +7106,16 @@
         doc.setPage(p);
         line(M, FOOT - 4, R, 0.15);
         font(8, "normal");
-        doc.text("This is a computer-generated payslip.", M, FOOT);
+        doc.text("This is a computer generated payslip.", M, FOOT);
         doc.text("Generated on " + fmtDate(TODAY) + (pages > 1 ? "  ·  Page " + p + " of " + pages : ""), R, FOOT, { align: "right" });
       }
       return doc;
     }
 
     async function savePayslipPdf(d, btn) {
-      const label = btn ? btn.textContent : "";
-      if (btn) { btn.disabled = true; btn.textContent = "Preparing PDF…"; }
+      // innerHTML, not textContent: the Salary table's button is an icon (SVG).
+      const label = btn ? btn.innerHTML : "";
+      if (btn) { btn.disabled = true; if (btn.classList.contains("icon-btn")) btn.setAttribute("aria-busy", "true"); else btn.textContent = "Preparing PDF…"; }
       try {
         const doc = await buildPayslipPdf(d);
         const safe = s => String(s || "").replace(/[^A-Za-z0-9_-]+/g, "_");
@@ -6594,7 +7129,7 @@
         console.error("[payslip]", err);
         toast("Could not create the PDF - " + (err && err.message ? err.message : err));
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = label; }
+        if (btn) { btn.disabled = false; btn.innerHTML = label; btn.removeAttribute("aria-busy"); }
       }
     }
 
@@ -6626,7 +7161,9 @@
         const comp = salaryComponents.get(who) || null;
         if (!calc.hasCtc && !payslipEntered(comp)) return toast("Monthly CTC is not set for " + person(who).name);
         if (payslipRemarkMissing(comp)) return toast("Add a remark for Other Deductions before generating this payslip");
-        return savePayslipPdf(payslipData(calc, comp), btn);
+        const d = payslipData(calc, comp);
+        if (d.ptMissing) return toast("Set " + person(who).name + "'s gender first (Team -> Edit) - Professional Tax depends on it");
+        return savePayslipPdf(d, btn);
       }
       if (who !== me) return toast("You can only download your own payslip");
       if (payslipLocked(mySalaryMonth))
@@ -6634,7 +7171,9 @@
       const calc = myPayslipCalc();
       if (!calc) return toast("Payslip not available for this month");
       if (payslipRemarkMissing(MY_PAYSLIP.components)) return toast("Payslip not available for this month");
-      return savePayslipPdf(payslipData(calc, MY_PAYSLIP.components), btn);
+      const d = payslipData(calc, MY_PAYSLIP.components);
+      if (d.ptMissing) return toast("Payslip not available for this month");
+      return savePayslipPdf(d, btn);
     }
 
     async function loadMyPayslipMonth(ym, quiet) {
@@ -6698,7 +7237,7 @@
           const calc = salaryCalculation(p, mySalaryMonth, MY_PAYSLIP.punches, MY_SALARY_HISTORY);
           const comp = MY_PAYSLIP.components;
           if (!calc.hasCtc && !payslipEntered(comp)) h += '<div class="empty">No CTC was set for ' + esc(monthLabel(mySalaryMonth)) + '. Ask your partner to record your CTC.</div>';
-          else if (payslipRemarkMissing(comp)) h += '<div class="empty">Your payslip for ' + esc(monthLabel(mySalaryMonth)) + ' is not ready yet.</div>';
+          else if (payslipRemarkMissing(comp) || payslipData(calc, comp).ptMissing) h += '<div class="empty">Your payslip for ' + esc(monthLabel(mySalaryMonth)) + ' is not ready yet.</div>';
           else h += '<div class="row" style="justify-content:flex-end;align-items:center;margin-bottom:10px">' +
             (payslipLocked(mySalaryMonth)
               ? '<span class="tag warn">Provisional - not final</span>' +
@@ -8064,7 +8603,7 @@
       if (who) { OVR.all = false; OVR.many = [who]; }
       const people = ovrCandidates();
       modal('<h3>Override attendance</h3>' +
-        '<p class="tiny muted" style="margin-bottom:12px">Punch times and locations are kept. Approved leave, holidays and Sundays are not changed.</p>' +
+        '<p class="tiny muted" style="margin-bottom:12px">Punch times and locations are kept. Approved leave is never changed. On a Saturday, Absent is a day of loss of pay and Half Day a half day of loss of pay, as on a working day; Present counts as worked. On a holiday, Absent only means not worked and Half Day is half a day worked - never loss of pay. An overridden Saturday never earns Earned Leave; on a holiday only a full-day Present does. Sundays cannot be marked Half Day.</p>' +
         '<label class="field"><span>Employees</span><select id="ovrWho" onchange="ovrReadForm();openOverrideModal()">' +
         '<option value="some"' + (OVR.all ? '' : ' selected') + '>Selected employees</option>' +
         '<option value="all"' + (OVR.all ? ' selected' : '') + '>All employees (' + staff().length + ')</option></select></label>' +
@@ -8091,7 +8630,8 @@
       if (!ids.length) return toast("Select at least one employee");
       if (!dates.length) return toast("Select a valid date or date range");
       if (dates[dates.length - 1] > TODAY) return toast("Future dates cannot be overridden");
-      OVR_PENDING = { p_profile_ids: ids, p_dates: dates, p_action: OVR.status, p_reason: OVR.reason.trim() || null };
+      OVR_PENDING = { p_profile_ids: ids, p_dates: dates, p_action: OVR.status, p_reason: OVR.reason.trim() || null,
+        p_include_off_days: true };   // holidays and Saturdays can always be overridden (050/069)
       if (btn) { btn.disabled = true; btn.textContent = "Checking…"; }
       const { data, error } = await supabase.rpc("apply_attendance_override", { ...OVR_PENDING, p_dry_run: true });
       if (btn) { btn.disabled = false; btn.textContent = "Save"; }
@@ -8111,16 +8651,16 @@
         '<p class="tiny muted" style="margin-top:10px">' + data.affected_employees + ' employee' + (data.affected_employees === 1 ? '' : 's') + ' · ' +
         data.created + ' new · ' + data.updated + ' updated' + (data.unchanged ? ' · ' + data.unchanged + ' already ' + label : '') + '</p>' +
         (Object.keys(skips).length ? '<p class="tiny muted">Not changed: ' + Object.entries(skips).map(([k, c]) => c + ' ' + esc(OVR_SKIP_LABEL[k] || k)).join(", ") + '</p>' : '') +
-        (OVR.status === "absent" && n ? '<p class="tiny" style="color:var(--red);margin-top:6px">Absent days are loss of pay in salary. Existing punches are not deleted.</p>' : '') +
-        (OVR.status === "half_day" && n ? '<p class="tiny" style="margin-top:6px">A half day counts as 0.5 day present; the other half is loss of pay ' +
-          '(0.5 × daily CTC). Existing punches are not deleted.</p>' : '') +
+        (OVR.status === "absent" && n ? '<p class="tiny" style="color:var(--red);margin-top:6px">Absent days are loss of pay in salary (Saturdays included; on a holiday Absent only means not worked). Existing punches are not deleted.</p>' : '') +
+        (OVR.status === "half_day" && n ? '<p class="tiny" style="margin-top:6px">A half day counts as 0.5 day present. On a working day the other half is loss of pay ' +
+          '(0.5 × daily CTC) - Saturdays included; on a holiday there is no loss of pay. Existing punches are not deleted.</p>' : '') +
         '<div class="row"><button class="btn ghost" onclick="openOverrideModal()">Back</button>' +
         (n ? '<button class="btn' + (OVR.status === "absent" ? ' danger' : '') + '" onclick="applyOverride(this)">Confirm ' + n + ' day' + (n === 1 ? '' : 's') + '</button>' : '') + '</div>');
     }
     const OVR_SKIP_LABEL = {
       future_date: "future", not_employed: "outside employment dates",
       approved_leave: "approved leave", off_day: "holiday / Sunday / Saturday",
-      half_day_off_day: "holiday / Sunday / Saturday (Half Day is for working days only)"
+      half_day_off_day: "Sunday (Half Day cannot be marked on a Sunday)"
     };
     async function applyOverride(btn) {
       if (!OVR_PENDING) return closeModal();
@@ -9735,6 +10275,10 @@
     const PENCIL_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
       '<path d="M11.2 2.3a1.5 1.5 0 0 1 2.1 0l.4.4a1.5 1.5 0 0 1 0 2.1L5.6 12.9 2.5 13.5l.6-3.1 8.1-8.1z" ' +
       'stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M10 3.5l2.5 2.5" stroke="currentColor" stroke-width="1.4"/></svg>';
+    // Save (floppy disk) - same size and stroke as the pencil; used for "Download payslip (PDF)".
+    const SAVE_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+      '<path d="M2.5 3.5a1 1 0 0 1 1-1h7.6l2.4 2.4v7.6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>' +
+      '<path d="M5 2.5v3h5v-3M5 13.5V9.5h6v4" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';
     function editTask(id) {
       const t = TASKS.find(x => x.id === id);
       if (!t) return;
@@ -12269,8 +12813,10 @@
        Every employee-month is exactly what that employee's payslip shows
        (payslipData()):
          * amounts a Partner entered on the Salary screen (052): Basic, the
-           allowances SA + LA + CA + HRA, deductions TDS + PF + PT + Other, and the
+           allowances HRA + Special + Other (LA / CA on older months), deductions TDS + PF + PT + Other, and the
            payment date -> status Paid (date entered) or Pending (no date);
+         * CTC breakdown (078): Basic, allowances HRA + Special + Other,
+           deductions PF + TDS + PT and any loss of pay;
          * otherwise the existing attendance-based payslip (salaryCalculation():
            monthly CTC, loss-of-pay deductions) -> status Not entered.
        Nothing is calculated here that the payslip does not already calculate,
@@ -12321,8 +12867,8 @@
           punches = punches.concat(page); if (page.length < 1000) break; from += 1000;
         }
         punches = punches.map(p => ({ who: p.profile_id, date: p.punch_date, type: p.punch_type }));
-        const { data: compRows, error: ce } = await supabase.from("employee_payslip_components").select(payslipCols())
-          .eq("organization_id", ORG_ID).gte("salary_month", months[0] + "-01").lte("salary_month", months[months.length - 1] + "-01");
+        const { data: compRows, error: ce } = await payslipQuery(() => supabase.from("employee_payslip_components").select(payslipCols())
+          .eq("organization_id", ORG_ID).gte("salary_month", months[0] + "-01").lte("salary_month", months[months.length - 1] + "-01"));
         if (ce) console.warn("[salary report] payslip amounts not available -", ce.message);   // before 052: attendance-based only
         const comps = new Map((compRows || []).map(r => { const c = payslipComponentsFromRow(r); return [c.who + "|" + c.month, c]; }));
         if (srKey() !== key) return;                       // the period changed meanwhile
@@ -12333,8 +12879,10 @@
             const d = payslipData(salaryCalculation(p, ym, punches), comp);
             // Rounded to paise per row (as printed on the payslip), so totals always equal the rows shown.
             const r2 = n => Math.round((+n || 0) * 100) / 100;
-            const basic = r2(payslipEntered(comp) ? comp.basic : (d.earnings[0] || [])[1]);
-            const gross = r2(d.gross), ded = r2(d.totalDeductions);
+            // basicAmount / salaryPayable: the CTC breakdown's (078) Basic and the salary
+            // paid after PF, TDS, PT and loss of pay; the same as before for other payslips.
+            const basic = r2(d.basicAmount);
+            const gross = r2(d.gross), ded = r2(cents(d.gross) / 100 - cents(d.salaryPayable) / 100);
             rows.push({
               who: p.id, code: p.code || "", name: p.name, desig: desigName(p) || ROLE_LABEL[p.role] || p.role || "",
               month: ym, basic, allowances: r2(gross - basic), gross, ded, net: r2(gross - ded),
@@ -12870,6 +13418,17 @@
         kids.map(k => treeRow(k.id, depth + 1)).join("");
     }
 
+    /* Gender on Add / Edit Employee (078) - required; used for Professional Tax.
+       Salary figures (PF, TDS, the CTC breakdown) are not shown here: they live
+       on the partner-only Salary screen (openSalaryStructure). Before 078 is
+       installed nothing is added and the form works as before. */
+    function personGenderField(p, isNew) {
+      if (!salaryStructureReady()) return '';
+      return '<label class="field"><span>Gender *</span><select id="pfGender" required>' +
+        '<option value="">Select gender</option>' + GENDERS.map(([v, l]) => '<option value="' + v + '"' + (p.gender === v ? " selected" : "") + '>' + l + '</option>').join("") +
+        '</select></label>';
+    }
+
     function personForm(p) {
       const isNew = !p;
       p = p || {
@@ -12926,10 +13485,14 @@
         '<label class="field"><span>Cost / hour ₹</span><input type="number" min="0" id="pfCost" value="' + (p.cost || 0) + '"></label>' +
         '<label class="field"><span>Bill rate / hour ₹</span><input type="number" min="0" id="pfBill" value="' + (p.bill || 0) + '"></label></div>' +
         // Date of birth (058) - optional; hidden until the column exists.
+        // Date of birth (058) and Gender (078) side by side, same width.
+        '<div class="grid g2" style="gap:10px">' +
         (BIRTH_DATES_READY
-          ? '<label class="field" style="max-width:260px"><span>Date of birth</span>' +
+          ? '<label class="field"><span>Date of birth</span>' +
           '<input type="date" id="pfDob" max="' + TODAY + '" value="' + esc(p.dob || "") + '"></label>'
           : '') +
+        personGenderField(p, isNew) + '</div>' +
+        (salaryStructureReady() && !isNew && !p.gender ? '<p class="tiny" style="margin-top:-6px;color:var(--red)">Gender is not recorded for this employee yet - select it to save.</p>' : '') +
         '<p class="tiny muted"></p>';
     }
 
@@ -12958,7 +13521,7 @@
       const code = $("#pfCode").value.trim();
       const companyId = $("#pfCompany") ? $("#pfCompany").value : "";
       const selectedCompany = COMPANIES.find(c => c.id === companyId);
-      const ctc = Math.max(0, +$("#pfCTC").value || 0);
+      const ctcRaw = ($("#pfCTC").value || "").trim(), ctc = ctcRaw === "" ? 0 : Math.round(Number(ctcRaw) * 100) / 100;
       const email = $("#pfEmail").value.trim(), joined = $("#pfJoined").value;
       const cost = Math.max(0, +$("#pfCost").value || 0), bill = Math.max(0, +$("#pfBill").value || 0);
       if (!name) return toast("Enter a name");
@@ -12972,6 +13535,12 @@
       const dob = dobEl ? (dobEl.value || null) : undefined;
       if (dob && !validISODate(dob)) return pfShowError("Choose a valid date of birth");
       if (dob && dob > TODAY) return pfShowError("Date of birth cannot be in the future");
+      if (!isFinite(ctc) || ctc < 0 || ctc > PAYSLIP_MAX) return pfShowError("Monthly CTC must be an amount of 0 or more");
+      // Gender (078): required. Not on the form before 078 is installed. PF / TDS
+      // are set on the Salary screen, never here.
+      const structured = salaryStructureReady() && !!$("#pfGender");
+      const gender = structured ? $("#pfGender").value : null;
+      if (structured && !GENDERS.some(([v]) => v === gender)) return pfShowError("Select a gender (Male or Female)");
 
       if (id) {
         const p = person(id);
@@ -12992,19 +13561,24 @@
         // The database derives role from the designation (trg_profiles_designation_sync).
         if (designationId) updatePayload.designation_id = designationId;
         if (dob !== undefined) updatePayload.date_of_birth = dob;
+        if (structured) updatePayload.gender = gender;
         const { error } = await supabase.from("profiles").update(updatePayload).eq("id", id);
         if (error) return toast("Could not save - " + error.message);
         // A new company and/or CTC starts a new salary record from the effective
         // date. Earlier rows keep their CTC and their company. Same-date edits
         // correct that date's record instead of adding a duplicate.
-        const oldCtc = salaryAt(id, effective);
+        // 078: the new record keeps the PF / TDS set on the Salary screen (if any),
+        // so the CTC breakdown carries on with the new CTC.
+        const oldCtc = salaryAt(id, effective), cur = salaryRecordAt(id, effective);
         if (companyChanged || oldCtc !== ctc) {
           const { data: salaryRow, error: salaryError } = await supabase.from("employee_salary_history").upsert({
-            organization_id: ORG_ID, profile_id: id, company_id: companyId, monthly_ctc: ctc, effective_from: effective, created_by: me
-          }, { onConflict: "profile_id,effective_from" }).select("id,profile_id,monthly_ctc,effective_from,company_id").single();
+            organization_id: ORG_ID, profile_id: id, company_id: companyId, monthly_ctc: ctc, effective_from: effective, created_by: me,
+            ...(SALARY_HAS_078 && cur && cur.structured ? { pf: cur.pf, tds: cur.tds } : {}),
+            ...(SALARY_HAS_078 && SALARY_HAS_082 && cur && cur.structured ? { other_deductions: cur.other, other_deduction_remark: cur.remark || null } : {})
+          }, { onConflict: "profile_id,effective_from" }).select(salaryCols()).single();
           if (salaryError) return toast("Profile saved, but salary history could not be saved - " + salaryError.message);
           SALARY_HISTORY = SALARY_HISTORY.filter(s => !(s.who === id && s.effective === salaryRow.effective_from));
-          SALARY_HISTORY.push({ id: salaryRow.id, who: id, ctc: +salaryRow.monthly_ctc, effective: salaryRow.effective_from, companyId: salaryRow.company_id });
+          SALARY_HISTORY.push(mapSalaryRow(salaryRow));
         }
         closeModal(); toast("Saved");
         // A company move changes which company's lists this person belongs to
@@ -13015,6 +13589,7 @@
           joined, cost, bill, company, companyId, ctc: salaryAt(id, TODAY)
         });
         if (dob !== undefined) { p.dob = dob; refreshBirthDates(); }   // org-wide birthday card (058)
+        if (structured) p.gender = gender;
         if (designationsReady()) {
           const d = designationId ? DESIG_LIST.find(x => x.id === designationId) : builtinDesignation(role);
           p.designationId = d ? d.id : null; p.designation = d ? d.name : "";
@@ -13038,7 +13613,10 @@
       if (btn) { btn.disabled = true; btn.textContent = "Creating employee..."; }
       const result = await createEmployeeAccount({
         fullName: name, email, password: pw1, employeeCode: code, role, companyId,
-        reportsTo: boss, joiningDate: joined, costPerHour: cost, billRatePerHour: bill, monthlyCtc: ctc
+        reportsTo: boss, joiningDate: joined, costPerHour: cost, billRatePerHour: bill, monthlyCtc: ctc,
+        // 078: new employees start on the CTC breakdown with PF / TDS 0 - a
+        // partner sets them on the Salary screen.
+        ...(structured ? { gender, pf: 0, tds: 0 } : {})
       });
       if (btn) { btn.disabled = false; btn.textContent = "Add employee"; }
 
@@ -13052,12 +13630,27 @@
       let salaryRow = result.salary;
       if (!result.hasSalary) {
         const ins = await supabase.from("employee_salary_history").insert({
-          organization_id: ORG_ID, profile_id: prof.id, company_id: prof.company_id, monthly_ctc: ctc, effective_from: joined || TODAY, created_by: me
-        }).select("id,profile_id,monthly_ctc,effective_from,company_id").single();
+          organization_id: ORG_ID, profile_id: prof.id, company_id: prof.company_id, monthly_ctc: ctc, effective_from: joined || TODAY, created_by: me,
+          ...(structured ? { pf: 0, tds: 0 } : {})
+        }).select(salaryCols()).single();
         if (ins.error) return pfShowError("Employee created, but salary history could not be saved - " + ins.error.message);
         salaryRow = ins.data;
       }
-      SALARY_HISTORY.push({ id: salaryRow.id, who: prof.id, ctc: +salaryRow.monthly_ctc, effective: salaryRow.effective_from, companyId: salaryRow.company_id });
+      // 078: a create-employee deployed before 078 ignores gender / PF / TDS -
+      // they are then saved here, the same way Edit employee saves them.
+      let structNote = "";
+      if (structured && salaryRow.pf == null) {
+        const up = await supabase.from("employee_salary_history").update({ pf: 0, tds: 0 }).eq("id", salaryRow.id).select(salaryCols()).single();
+        if (up.error) structNote += " The salary breakdown could not be started (" + up.error.message + ") - set PF / TDS on the Salary screen.";
+        else salaryRow = up.data;
+      }
+      let savedGender = structured ? prof.gender || null : null;
+      if (structured && savedGender !== gender) {
+        const { error: gErr } = await supabase.from("profiles").update({ gender }).eq("id", prof.id);
+        if (gErr) structNote += " Their gender could not be saved (" + gErr.message + ") - edit them to set it.";
+        else savedGender = gender;
+      }
+      SALARY_HISTORY.push(mapSalaryRow(salaryRow));
 
       // create-employee only knows the access level, so the profile starts on that
       // level's standard designation; a custom one is set right after (044).
@@ -13079,10 +13672,11 @@
       PEOPLE.push({
         id: prof.id, code, name, email, role, label: ROLE_LABEL[role], reportsTo: boss,
         joined, cost, bill, company: prof.company || assignedCompany?.code || "", companyId: prof.company_id, ctc, active: true, authUserId: prof.auth_user_id,
-        designationId: finalDesig ? finalDesig.id : null, designation: finalDesig ? finalDesig.name : "", dob: savedDob
+        designationId: finalDesig ? finalDesig.id : null, designation: finalDesig ? finalDesig.name : "", dob: savedDob,
+        gender: savedGender
       });
       closeModal();
-      toast(name + " added to " + companyFullName(prof.company_id) + " - they can sign in with the email and password you set." + desigNote);
+      toast(name + " added to " + companyFullName(prof.company_id) + " - they can sign in with the email and password you set." + desigNote + structNote);
       render();
     }
 
@@ -13829,10 +14423,10 @@
         state: () => [COMPANIES, PEOPLE, SALARY_HISTORY, MY_SALARY_HISTORY, DESIG_LIST, ORG_PARTNERS, BIRTHDAYS_TODAY],
         known: id => liveHas(PEOPLE, id) || liveHas(COMPANIES, id),
         async fetch() {
-          const [pR, cR, dobR, bdR] = await Promise.all([
+          const [pR, cR, dobR, bdR, gR] = await Promise.all([
             liveOrg("profiles", PROFILE_COLS).order("created_at", { ascending: true }),
             liveOrg("companies", "id,code,name,is_active,created_at").order("name"),
-            fetchBirthDates(), fetchTodaysBirthdays()
+            fetchBirthDates(), fetchTodaysBirthdays(), fetchGenders()
           ]);
           liveCheck(pR, cR);
           return async () => {
@@ -13843,11 +14437,11 @@
             // nothing flickers blank in between.
             PEOPLE = pR.data.map(r => {
               const p = mapProfile(r), o = prev.get(p.id);
-              if (o) { p.ctc = o.ctc; p.dob = o.dob; p.designation = o.designation; p.designationId = o.designationId; }
+              if (o) { p.ctc = o.ctc; p.dob = o.dob; p.gender = o.gender; p.designation = o.designation; p.designationId = o.designationId; }
               return p;
             });
             applyCompanyScope(me);
-            applyBirthDates(dobR); applyTodaysBirthdays(bdR);
+            applyBirthDates(dobR); applyGenders(gR); applyTodaysBirthdays(bdR);
             const [, salaryErr] = await Promise.all([loadDesignations(true), loadSalaryHistories(me), loadOrgPartners(true)]);
             if (salaryErr) console.warn("[LIVE] " + salaryErr);
             // Your own access changed (deactivated, deleted, new designation level):
@@ -15432,6 +16026,10 @@
               key: "ctc", header: "Monthly CTC (₹)", req: false, width: 16, kind: "money", max: BI_MAX_CTC,
               help: "Monthly cost to company, recorded from the joining date. Leave blank for 0.", allowed: "A number, 0 or more", ex: [85000, 40000]
             },
+            // 078: gender (for Professional Tax) - only once that database update is installed. PF / TDS are set on the Salary screen.
+            ...(salaryStructureReady() ? [
+              { key: "gender", header: "Gender", req: true, width: 11, kind: "list", list: GENDERS.map(g => g[1]), help: "Male or Female - used for Professional Tax.", ex: ["Female", "Male"] }
+            ] : []),
             {
               key: "cost", header: "Cost per hour (₹)", req: false, width: 16, kind: "money", max: BI_MAX_RATE,
               help: "Internal cost rate used for job profitability. Leave blank for 0.", allowed: "A number, 0 or more", ex: [550, 260]
@@ -16271,13 +16869,19 @@
         if (joined === null) { bad("Joined on must be a valid date, e.g. 01-Apr-2026"); continue; }
         const ctc = biAmount(v.ctc, BI_MAX_CTC), cost = biAmount(v.cost, BI_MAX_RATE), bill = biAmount(v.bill, BI_MAX_RATE);
         if (ctc === null) { bad("Monthly CTC must be a number of 0 or more"); continue; }
+        let structure = {};
+        if (salaryStructureReady()) {   // 078
+          const g = biStr(v.gender).toLowerCase(), gender = g === "m" ? "male" : g === "f" ? "female" : g;
+          if (gender !== "male" && gender !== "female") { bad("Gender must be Male or Female"); continue; }
+          structure = { gender, pf: 0, tds: 0 };   // PF / TDS: set on the Salary screen
+        }
         if (cost === null || bill === null) { bad("Rates cannot be negative - enter a number of 0 or more"); continue; }
         seenCode.set(code, rec.row); seenEmail.set(email, rec.row);
         rec.bossIn = biStr(v.reportsTo);
         rec.companyName = comp.name;
         rec.payload = {
           fullName: name, email, employeeCode: code, role, companyId: comp.id, reportsTo: null,
-          joiningDate: joined || TODAY, costPerHour: cost, billRatePerHour: bill, monthlyCtc: ctc
+          joiningDate: joined || TODAY, costPerHour: cost, billRatePerHour: bill, monthlyCtc: ctc, ...structure
         };
       }
       // Reports to: an active employee, or another row of this file.
@@ -16631,6 +17235,8 @@
             if (!set.ok) rec.warnings.push("Designation could not be set to " + rec.designationName + " - edit this employee to set it");
           }
           if (!r.hasSalary) rec.warnings.push("Salary record not confirmed by the server - check this employee's CTC on the Salary page");
+          else if (rec.payload.gender && r.salary.pf == null)   // create-employee deployed before 078
+            rec.warnings.push("Gender / PF / TDS were not saved by the server - update the create-employee function, then edit this employee");
         } else if (r.ok) {
           // An outdated create-employee that ignored generatePassword: nothing usable came back.
           rec.status = "failed"; rec.reason = "The server did not return a password - the create-employee function needs updating.";

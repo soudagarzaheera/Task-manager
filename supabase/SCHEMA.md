@@ -487,3 +487,28 @@ This document provides the architectural reference and schema specifications for
 * `trg_expense_claim_partner_self_approval`: when a claim moves draft -> submitted and its owner is an active Partner in `profiles` (role from the database, not the app), `expense_claim_partner_self_approve()` approves it in the same transaction - `status approved`, `approved_by` = the Partner, `approved_at` = now, `approval_source = 'partner_self_approval'` - and every line becomes `approved` (074 cascade). History: approval_events `submitted` then one `approved` with reason "System – Partner Self-Approval"; one `expense_line_events` approval per line with the same remark. Only the draft -> submitted move triggers it and only a still-submitted claim is approved, so it happens once.
 * `expense_claims.approval_source` is written by the database only (`trg_guard_expense_claim_approval_source`). Partner claims already stuck in `submitted` were approved by the migration.
 * Non-Partner claims and `approval_can_decide` (056) are unchanged.
+
+### 42. Gender, CTC salary breakdown and Professional Tax *(`078_salary_breakdown_gender_pt.sql`)*
+* `profiles.gender` `'male' | 'female'` (CHECK). NULL on employees added before 078 - Add / Edit Employee require it.
+* `employee_salary_history.pf`, `.tds`: monthly PF / TDS, entered by hand (both NULL or both set, >= 0). A record with them uses the CTC breakdown from its effective date; records without them (all pre-078 records) keep the existing payslip for their months.
+* `payroll_professional_tax(gender, monthly_ctc, month)`: Male <= 7,500 -> 0, <= 10,000 -> 175, above -> 200 (300 in February); Female <= 25,000 -> 0, above -> 200 (300 in February). NULL without gender.
+* `payroll_ctc_breakdown(ctc, gender, month, pf, tds)`: Basic 50%, HRA 25%, Special Allowance 12.5% of the CTC (rounded to paise), Other Allowance = CTC - the other three, so Total Earnings = CTC; Total Deductions = PF + TDS + PT; Net = Total Earnings - Total Deductions. Mirrored by `ctcBreakdown()` / `professionalTax()` in index.html.
+* `employee_payslip_components`: `structure` (`'ctc_breakdown'` or NULL), `oa`, `monthly_ctc`, `gender`. `trg_payslip_components_breakdown` (runs after the 064 guard) recalculates Basic, HRA, SA, OA and PT on the server for a `ctc_breakdown` row - clients choose only PF, TDS and the payment date - and refuses partner-typed (052) amounts for a month the breakdown applies to. A finalised row keeps its stored amounts.
+* `finalize_payroll()` (074 body) marks the row `ctc_breakdown` when the salary record in force at month end has PF / TDS and no amounts were typed, so the breakdown is stored at finalisation; later CTC / gender / PF / TDS changes never alter a finalised payslip.
+
+### 43. Other Allowance on partner-typed payslips *(`079_payslip_other_allowance.sql`)*
+* The app's typed payslip ("Enter amounts", 052) offers Basic, HRA, Special Allowance (`sa`) and Other Allowance (`oa`) - the same earnings as the CTC breakdown. LA / CA are no longer offered; rows that hold them keep and show them.
+* `payslip_components_breakdown()` (078) no longer clears `oa` on a typed row and counts it like the other typed amounts.
+
+### 44. Overridden Saturdays never earn Earned Leave *(`080_no_earned_leave_for_overridden_saturdays.sql`)*
+* `attendance_day_complete()` (050) returns false for a Saturday that has an attendance override and is not a declared holiday, so no Earned Leave path (punch-out credit 045, holiday reconciliation 049, override sync 050) credits it. Holidays (including a holiday on a Saturday), Sundays, weekdays and Saturdays without an override are unchanged; the override still counts for attendance and salary.
+* Credits already given for such Saturdays were removed (audit_logs `earned_leave_removed`).
+* The app always allows overriding holidays and Saturdays (`p_include_off_days` true).
+
+### 45. Half Day override on Saturdays and holidays *(`081_half_day_override_on_saturdays.sql`)*
+* `apply_attendance_override()` (069 body) refuses Half Day only on Sundays (`weekly_off`); on a Saturday or holiday it is saved. App: on a Saturday an Absent or Half Day override is loss of pay like a working day (1 day / half a day); on a holiday Half Day is half a day worked with no loss of pay. It never earns Earned Leave (only a full Present counts, and an overridden Saturday never does - 080).
+
+### 46. Other Deductions on the salary structure *(`082_salary_structure_other_deductions.sql`)*
+* `employee_salary_history.other_deductions`, `.other_deduction_remark`: standing monthly Other Deductions on the CTC breakdown, entered on the Salary structure dialog with PF / TDS. NULL = 0. CHECK: >= 0, a non-blank remark when > 0, remark <= 500 chars.
+* `payslip_components_breakdown()` (079 body) keeps a CTC-breakdown row's own `other_deductions` (+ remark) when given for the month, else copies the salary record's; 0 clears the remark. Finalised rows keep what was stored.
+* Total Deductions on the CTC breakdown = PF + TDS + PT + Other (app side; `payroll_ctc_breakdown()` is unchanged). The payslip shows an Other Deductions line and its remark only when the amount is above 0.

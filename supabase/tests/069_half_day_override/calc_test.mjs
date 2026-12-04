@@ -19,6 +19,7 @@ const env = {
   datesBetween: (a, b) => { const o = []; for (let d = new Date(a + "T00:00:00Z"); d <= new Date(b + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + 1)) o.push(d.toISOString().slice(0, 10)); return o; },
   monthRange: ym => { const [y, m] = ym.split("-").map(Number); return [ym + "-01", new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10)]; },
   isSunday: d => new Date(d + "T00:00:00Z").getUTCDay() === 0,
+  dayOfWeek: d => new Date(d + "T00:00:00Z").getUTCDay(),
   isSaturdayHoliday: () => false,
   isOptionalWorkDay: d => new Date(d + "T00:00:00Z").getUTCDay() === 6,
   holidayWorkedOn: () => false, holidayOn: () => null, publicHolidayOn: () => null, saturdayLabel: () => "Saturday",
@@ -36,7 +37,7 @@ const who = "E", prof = { id: who, joined: "2026-01-01" };
 // punches on every working day (Mon-Fri) of Nov 2026
 const punches = env.datesBetween("2026-11-01", "2026-11-30").filter(d => ![0, 6].includes(new Date(d + "T00:00:00Z").getUTCDay())).map(d => ({ who, date: d }));
 let pass = 0, fail = 0;
-const t = (n, c) => { if (c) { pass++; console.log("PASS", n); } else { fail++; console.log("FAIL", n); } };
+const t = (n, c, x) => { if (c) { pass++; console.log("PASS", n); } else { fail++; console.log("FAIL", n, x ? JSON.stringify({ present: x.present, half: x.half, absent: x.absent, final: x.final }) : ""); } };
 
 const base = A.salaryCalculation(prof, "2026-11", punches);
 t("baseline: 21 present, 0 absent, full salary", base.present === 21 && base.absent === 0 && base.final === 30000);
@@ -74,10 +75,21 @@ c = A.salaryCalculation(prof, "2026-11", punches);
 t("approved leave wins over a Half Day override (as for Present/Absent)", c.half === 0 && c.paidLeave === 1);
 LEAVE.length = 0;
 
-// a stray half_day on an off day (cannot be written by the server) is ignored
+// Saturday overrides are loss of pay like a working day (081 + app rule)
+const beforeSat = A.salaryCalculation(prof, "2026-11", punches).final;   // same month without the Saturday override
 OVS.set(who + "|2026-11-07", { status: "half_day", exceptional: true, dayType: "optional_saturday" });
 c = A.salaryCalculation(prof, "2026-11", punches);
-t("half_day on a Saturday never adds pay or deduction", c.half === 1 && c.present === 20.5);
+t("Half Day on a Saturday: +0.5 present, half-day loss of pay (500)", c.half === 2 && c.present === 21 && c.final === beforeSat - 500, c);
+OVS.set(who + "|2026-11-07", { status: "absent", exceptional: true, dayType: "optional_saturday" });
+c = A.salaryCalculation(prof, "2026-11", punches);
+t("Absent on a Saturday: one day loss of pay (1000)", c.absent === 1 && c.present === 20.5 && c.final === beforeSat - 1000, c);
+OVS.set(who + "|2026-11-07", { status: "present", exceptional: true, dayType: "optional_saturday" });
+c = A.salaryCalculation(prof, "2026-11", punches);
+t("Present on a Saturday: worked, no pay change", c.absent === 0 && c.present === 21.5 && c.final === beforeSat);
+OVS.delete(who + "|2026-11-07");
+c = A.salaryCalculation(prof, "2026-11", punches);
+t("Saturday without override: optional, no loss of pay", c.absent === 0 && c.final === beforeSat);
+c = A.salaryCalculation(prof, "2026-11", punches);
 
 // totals text + unchanged Present/Absent labels
 t("totals text", A.attendanceTotalsText(c).startsWith("Present 20.5 · Half days 1 · Absent 0"));

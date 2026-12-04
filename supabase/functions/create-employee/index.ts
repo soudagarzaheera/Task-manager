@@ -231,6 +231,13 @@ async function handle(req: Request, json: Json): Promise<Response> {
   // insert that row themselves, as before.
   const withSalary = body.monthlyCtc !== undefined && body.monthlyCtc !== null;
   const monthlyCtc = withSalary ? Number(body.monthlyCtc) : 0;
+  // 078: gender (needed for Professional Tax) and the monthly PF / TDS typed on
+  // the form. App builds that know about them always send all three (gender is
+  // then required); older builds send none and are handled as before.
+  const withStructure = body.gender !== undefined;
+  const gender = withStructure ? String(body.gender ?? "").trim().toLowerCase() : "";
+  const pf = withStructure ? Number(body.pf ?? 0) : 0;
+  const tds = withStructure ? Number(body.tds ?? 0) : 0;
 
   if (!fullName) return fail(400, "Full name is required.");
   if (!employeeCode) return fail(400, "Employee code is required.");
@@ -242,6 +249,10 @@ async function handle(req: Request, json: Json): Promise<Response> {
   }
   if (withSalary && (!Number.isFinite(monthlyCtc) || monthlyCtc < 0 || monthlyCtc > MAX_CTC)) {
     return fail(400, "Monthly CTC must be a number of 0 or more.");
+  }
+  if (withStructure && gender !== "male" && gender !== "female") return fail(400, "Select the employee's gender (Male or Female).");
+  if (withStructure && [pf, tds].some((n) => !Number.isFinite(n) || n < 0 || n > MAX_CTC)) {
+    return fail(400, "PF and TDS must be amounts of 0 or more.");
   }
   if (!validDate(joiningDate)) return fail(400, "Joining date must be a valid date.");
   if (reportsTo && !UUID_RE.test(reportsTo)) return fail(400, "The selected manager was not found.");
@@ -334,6 +345,7 @@ async function handle(req: Request, json: Json): Promise<Response> {
     company: companyRow.code,
     company_id: companyRow.id,
   };
+  if (withStructure) profilePayload.gender = gender;
 
   const { data: profile, error: profileErr } = await admin
     .from("profiles")
@@ -371,8 +383,12 @@ async function handle(req: Request, json: Json): Promise<Response> {
         monthly_ctc: monthlyCtc,
         effective_from: joiningDate,
         created_by: callerProfile.id,
+        // 078: a salary record with PF / TDS uses the CTC salary breakdown.
+        ...(withStructure ? { pf: Math.round(pf * 100) / 100, tds: Math.round(tds * 100) / 100 } : {}),
       })
-      .select("id, profile_id, monthly_ctc, effective_from, company_id")
+      .select(withStructure
+        ? "id, profile_id, monthly_ctc, effective_from, company_id, pf, tds"
+        : "id, profile_id, monthly_ctc, effective_from, company_id")
       .single();
     if (salaryErr || !salaryRow) {
       const { error: undoProfileErr } = await admin.from("profiles").delete().eq("id", profile.id);
