@@ -15793,7 +15793,15 @@
     }
 
     async function initAuth() {
-      if (!supabase) {
+      if (!window.supabase) {
+        if (!("supabase" in window)) {
+          // The app's module script never ran: it failed to load (wrong path,
+          // 404, wrong MIME type) or threw. See the console/Network tab.
+          renderBlockingScreen("Couldn't load the app",
+            "The app's script files did not load. Check that the assets/ folder was uploaded next to index.html.", true, false);
+          $("#sidebar").hidden = false; $("main").hidden = false; $("#authScreen").hidden = true;
+          return;
+        }
         renderBlockingScreen("Couldn't load your data",
           "Supabase is not configured - check VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.", true, false);
         $("#sidebar").hidden = false; $("main").hidden = false; $("#authScreen").hidden = true;

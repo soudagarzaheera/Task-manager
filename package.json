@@ -13,6 +13,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:web": "vite build --base=/practicemanager/ --outDir dist-web --emptyOutDir",
+    "preview:web": "vite preview --base=/practicemanager/ --outDir dist-web",
     "preview": "vite preview",
     "start": "vite",
     "electron:dev": "vite build && electron .",
