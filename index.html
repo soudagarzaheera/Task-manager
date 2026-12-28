@@ -948,13 +948,26 @@
     }
 
     .card.collapsed>.card-body>.card-body-inner,
-    .card.animating>.card-body>.card-body-inner {
+    .card.animating>.card-body>.card-body-inner,
+    .sheet.collapsed>.card-body>.card-body-inner,
+    .sheet.animating>.card-body>.card-body-inner {
       overflow: hidden
+    }
+
+    /* Folded content is out of the tab order too (its buttons act on records). */
+    .card-body>.card-body-inner {
+      transition: visibility .22s
+    }
+
+    .card.collapsed>.card-body>.card-body-inner,
+    .sheet.collapsed>.card-body>.card-body-inner {
+      visibility: hidden
     }
 
     @media (prefers-reduced-motion:reduce) {
 
       .card-body,
+      .card-body>.card-body-inner,
       .card-chev,
       .card.collapsible>.card-head {
         transition: none
@@ -2602,6 +2615,48 @@
       padding: 13px 14px
     }
 
+    /* Several waiting weeks in one employee card. */
+    .sheet-week {
+      margin-top: 10px;
+      border-top: 1px solid var(--rule)
+    }
+
+    .sheet-week-head {
+      display: flex;
+      gap: 12px;
+      align-items: baseline;
+      flex-wrap: wrap;
+      padding: 12px 14px 6px
+    }
+
+    /* Approvals: an employee's timesheet folds to its header and summary line. */
+    .sheet.collapsible>.sheet-head {
+      cursor: pointer;
+      user-select: none
+    }
+
+    .sheet.collapsible>.sheet-head:focus-visible {
+      outline: 2px solid var(--blue, #2457c5);
+      outline-offset: -3px;
+      border-radius: var(--r)
+    }
+
+    .sheet.collapsed>.card-body {
+      grid-template-rows: 0fr
+    }
+
+    .sheet.collapsed .card-chev {
+      transform: rotate(-90deg)
+    }
+
+    .sheet>.sheet-sum {
+      transition: padding-bottom .22s ease
+    }
+
+    .sheet.collapsed>.sheet-sum {
+      padding-bottom: 8px
+    }
+
     .matrix td:first-child {
       font-weight: 500
     }
@@ -3811,6 +3866,7 @@
       await loadBalancedLeave();
       await loadDayQueries();
       await loadTimesheetWeeks();
+      await loadTimesheetDue();
 
       SALARY_HISTORY = []; MY_SALARY_HISTORY = [];
       {
@@ -4719,6 +4775,34 @@
       for (let i = 0; i <= 5; i++) { if (!dayFilled(who, i, week)) return i; }
       return null;
     }
+    /* Attendance-based timesheets (083, mirrors timesheet_attendance_rule_from()):
+       from this date time is compulsory only for working days the employee was
+       present, and those dates are submitted in order. Which dates count is
+       decided by the database from the attendance records, and enforced there
+       (trg_timesheet_submission_order) - never worked out in the browser. */
+    const TS_ATTENDANCE_FROM = "2026-12-28";
+    let TS_DUE = [];   // [{date, hasTime}] - my compulsory dates before today, not submitted
+    async function fetchTimesheetDue(before) {
+      const { data, error } = await supabase.rpc("my_timesheet_due_dates", { p_before: before });
+      if (error) { console.warn("[DATA] my_timesheet_due_dates unavailable - run 083_attendance_based_timesheets.sql", error.message); return null; }
+      return data.map(d => ({ date: d.work_date, hasTime: d.has_time }));
+    }
+    async function loadTimesheetDue() { TS_DUE = (await fetchTimesheetDue(TODAY)) || []; }
+    async function refreshTimesheetDue() {
+      const was = JSON.stringify(TS_DUE);
+      await loadTimesheetDue();
+      // redraw only on a change, so a half-filled Log time form is kept
+      if (view === "mytime" && JSON.stringify(TS_DUE) !== was) render();
+    }
+    function timesheetDueHTML() {
+      if (!TS_DUE.length) return "";
+      return '<div class="card" style="border-color:var(--red)"><div class="card-head"><h2>Timesheets to complete</h2><span class="spacer"></span>' +
+        '<span class="tag bad">' + TS_DUE.length + ' day' + (TS_DUE.length === 1 ? '' : 's') + '</span></div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap">' + TS_DUE.map(d =>
+          '<button class="btn ghost sm" onclick="setTimesheetDate(\'' + d.date + '\')">' + esc(weekdayDate(d.date).split(" ")[0] + " " + fmtShort(d.date)) +
+          (d.hasTime ? " · not submitted" : " · no time logged") + '</button>').join("") + '</div>' +
+        '<p class="tiny muted" style="margin-top:9px">You were present on these working days. Submit them in date order, or together with later days.</p></div>';
+    }
     const entriesFor = (who, week = WEEK) => entriesForWeek(who, week);
     const bookedFor = (who, week = WEEK) => sum(entriesFor(who, week).map(x => +x.hours || 0));
     const dateOf = en => en.date || addDays(en.week, en.day);
@@ -5057,12 +5141,8 @@
       /* Team attendance: Assistant Manager and above (051). Partners see everyone;
          Assistant Managers / Managers only people who work under them, today. */
       seeTeamAtt: () => rank() >= MANAGER_RANK,
-      approveClaim: (c) => !!c && canDecideFor(me, c.who),
-      /* There is no separate claim payment any more (064): approved claims are
-         paid through payroll. Assistant Manager and above, or a legacy
-         "accounts" profile, still see accepted claims of people they can see -
-         the same boundary as expense_claims_select (064). */
-      seeAcceptedClaims: () => person(me).role === "accounts" || rank() >= MANAGER_RANK,
+      /* 084: the approver rule, for claims one may see. Same as expense_can_decide(). */
+      approveClaim: (c) => !!c && canDecideFor(me, c.who) && canViewClaimsOf(me, c.who),
       /* Finalising / reopening payroll: Partners (finalize_payroll / reopen_payroll, 064). */
       finalizePayroll: () => person(me).role === "partner",
       seeFirmTime: () => rank() >= 50,
@@ -5102,7 +5182,7 @@
        by approval_can_view() / approval_can_decide() in the database. */
     const anyApprovals = () => !!me;
     /* Does this person approve anything at all? (Assistant Manager and above,
-       or a legacy "accounts" profile, which sees accepted claims.) */
+       or a legacy "accounts" profile.) */
     const isApprover = () => rank() >= MANAGER_RANK || person(me).role === "accounts";
 
     /* Reporting line traversal: direct supervisor or higher in tree */
@@ -5133,6 +5213,15 @@
       if (!viewerId || !owner) return false;
       if (owner === viewerId || rank(viewerId) >= RANK.partner) return true;
       return rank(viewerId) >= MANAGER_RANK && isAssignedUnder(owner, viewerId);
+    }
+
+    /* Expense claims (084, mirrors expense_can_view()): the owner, every Partner,
+       a Manager above the owner, and the owner's Assigned AM - never another AM. */
+    function canViewClaimsOf(viewerId, owner) {
+      if (!viewerId || !owner) return false;
+      if (owner === viewerId || rank(viewerId) >= RANK.partner) return true;
+      if (rank(viewerId) >= RANK.manager) return isAssignedUnder(owner, viewerId);
+      return rank(viewerId) >= MANAGER_RANK && assignedApproverOf(owner) === viewerId;
     }
 
     function canApproveLeaveRequest(viewerId, who, r) {
@@ -5232,13 +5321,10 @@
     /* Budget increases belong to a job, not a reporting line: their history stays
        with the ranks that decide them (CAN.approveBudget), plus the requester. */
     function decidedBudgets(status) { return BUDGET_REQUESTS.filter(b => b.status === status && (b.by === me || rank() >= MANAGER_RANK)); }
-    /* A claim is visible to its owner, the hierarchy above them, partners, whoever
-       decided or paid it, and - once accepted - Assistant Managers and above.
-       Same rule as expense_claims_select (064). */
-    function claimVisible(c) {
-      return c.who === me || canViewRequestsOf(me, c.who) || c.approvedBy === me || c.paidBy === me ||
-        (claimAccepted(c) && CAN.seeAcceptedClaims());
-    }
+    /* Same rule as expense_claims_select (084), which is what actually limits
+       the rows; this keeps a claim already loaded from lingering on screen after
+       the employee is reassigned. */
+    function claimVisible(c) { return canViewClaimsOf(me, c.who); }
     function acceptedClaims() { return CLAIMS.filter(c => claimAccepted(c) && claimVisible(c)); }
     function rejectedClaims() { return CLAIMS.filter(c => c.status === "rejected" && claimVisible(c)); }
 
@@ -5899,7 +5985,7 @@
         const locked = dateSubmitted(me, TIMESHEET_DATE);
 
         // Open queries come first - on any week, not only the one being viewed.
-        let h = myQueriesHTML();
+        let h = myQueriesHTML() + timesheetDueHTML();
         // No week status here: each day's status is in the "Hours per day" table,
         // and decided time is listed under Approvals.
         h += '<div class="card"><div class="card-head">' +
@@ -7575,7 +7661,10 @@
         if (!sheets.length) {
           h += '<div class="empty">No timesheets waiting for your approval.</div>';
         } else {
-          h += sheets.map(({ p, week }) => approverWeekHTML(p, week)).join("");
+          // One card per employee, holding all their waiting weeks (oldest first).
+          const byPerson = new Map();
+          sheets.forEach(({ p, week }) => (byPerson.get(p) || byPerson.set(p, []).get(p)).push(week));
+          h += [...byPerson].map(([p, weeks]) => approverPersonHTML(p, weeks)).join("");
         }
         h += '</div>';
       }
@@ -7863,27 +7952,41 @@
         queryChangesHTML(q) +
         '</div>';
     }
-    function approverWeekHTML(p, week) {
+    const reviewCountsText = c => c.rows.length + ' line item' + (c.rows.length === 1 ? '' : 's') + ': ' +
+      ["pending", "approved", "queried", "rejected"].filter(k => c[k]).map(k => c[k] + ' ' + k).join(", ");
+    /* An employee's card. One waiting week: its details are in the card header.
+       Several: the header carries the totals and each week is a block of its own
+       with its own status and actions - weeks are still decided separately. */
+    function approverPersonHTML(p, weeks) {
+      const many = weeks.length > 1, am = assignedApproverOf(p.id);
+      const all = { pending: 0, approved: 0, queried: 0, rejected: 0, rows: [] };
+      weeks.forEach(w => { const c = weekReviewCounts(p.id, w); ["pending", "approved", "queried", "rejected", "rows"].forEach(k => { all[k] = k === "rows" ? all.rows.concat(c.rows) : all[k] + c[k]; }); });
+      const submittedAt = all.rows.map(r => r.submittedAt).filter(Boolean).sort().pop();
+      return '<div class="sheet" data-sheet="' + esc(p.id) + '"><div class="sheet-head">' +
+        '<span class="strong">' + esc(p.name) + '</span><span class="code">' + esc(desigName(p)) + '</span>' +
+        (many ? '<span class="tag' + (weeks.some(w => w < WEEK) ? ' warn' : '') + '">' + weeks.length + ' weeks</span>' : approverWeekTags(p, weeks[0])) +
+        '<span class="spacer" style="flex:1"></span>' +
+        '<span class="num">' + hrs(sum(all.rows.map(r => +r.hours || 0))) + 'h</span><span class="tiny muted">submitted</span>' +
+        '</div>' +
+        '<p class="tiny muted sheet-sum" style="margin:6px 0 0">Assigned AM: ' + esc(am ? person(am).name : "none (partners decide)") +
+        (many ? '' : ' · Submitted ' + (submittedAt ? fmtDateTime(submittedAt) : "-")) + ' · ' + reviewCountsText(all) + '</p>' +
+        weeks.map(w => many ? '<div class="sheet-week">' + approverWeekHTML(p, w, true) + '</div>' : approverWeekHTML(p, w, false)).join("") + '</div>';
+    }
+    const approverWeekTags = (p, week) =>
+      '<span class="tag' + (week < WEEK ? ' warn' : '') + '">Week ' + fmtShort(week) + ' – ' + fmtShort(addDays(week, 5)) + (week < WEEK ? ' · earlier week' : '') + '</span>' +
+      weekReviewTag(weekReviewStatus(p.id, week));
+    /* One week inside the card; `titled`: with its own heading line. */
+    function approverWeekHTML(p, week, titled) {
       const dates = submittedDates(p.id, week);
-      const wst = weekReviewStatus(p.id, week), c = weekReviewCounts(p.id, week);
-      const booked = sum(c.rows.map(r => +r.hours || 0));
+      const c = weekReviewCounts(p.id, week);
       const drafts = entriesFor(p.id, week).filter(r => r.status === "draft").length;
       const submittedAt = c.rows.map(r => r.submittedAt).filter(Boolean).sort().pop();
-      const am = assignedApproverOf(p.id), rec = tsWeekRecord(p.id, week);
+      const rec = tsWeekRecord(p.id, week);
       const args = '\'' + p.id + '\',\'' + week + '\'';
       const unresolved = c.queried + c.rejected;
-      return '<div class="sheet"><div class="sheet-head">' +
-        '<span class="strong">' + esc(p.name) + '</span><span class="code">' + esc(desigName(p)) + '</span>' +
-        '<span class="tag' + (week < WEEK ? ' warn' : '') + '">Week ' + fmtShort(week) + ' – ' + fmtShort(addDays(week, 5)) + (week < WEEK ? ' · earlier week' : '') + '</span>' +
-        weekReviewTag(wst) +
-        '<span class="spacer" style="flex:1"></span>' +
-        '<span class="num">' + hrs(booked) + 'h</span><span class="tiny muted">submitted</span>' +
-        '</div>' +
-        '<p class="tiny muted" style="margin:6px 0 0">Assigned AM: ' + esc(am ? person(am).name : "none (partners decide)") +
-        ' · Submitted ' + (submittedAt ? fmtDateTime(submittedAt) : "-") +
-        ' · ' + c.rows.length + ' line item' + (c.rows.length === 1 ? '' : 's') + ': ' +
-        [["pending", "pending"], ["approved", "approved"], ["queried", "queried"], ["rejected", "rejected"]]
-          .filter(([k]) => c[k]).map(([k, l]) => c[k] + ' ' + l).join(", ") + '</p>' +
+      return (titled ? '<div class="sheet-week-head">' + approverWeekTags(p, week) + '<span class="spacer" style="flex:1"></span>' +
+        '<span class="num">' + hrs(sum(c.rows.map(r => +r.hours || 0))) + 'h</span><span class="tiny muted">submitted</span></div>' +
+        '<p class="tiny muted" style="margin:0">Submitted ' + (submittedAt ? fmtDateTime(submittedAt) : "-") + ' · ' + reviewCountsText(c) + '</p>' : '') +
         (rec && rec.decision ? '<p class="tiny" style="margin:4px 0 0">' + (rec.decision === "approved_all" ? "Entire timesheet approved" : "Entire timesheet rejected") +
           ' by ' + esc(person(rec.decidedBy).name) + ', ' + fmtDateTime(rec.decidedAt) + (rec.reason ? ': <span style="color:var(--red)">“' + esc(rec.reason) + '”</span>' : '') + '</p>' : '') +
         /* Entire-timesheet actions: a separate bar, filled buttons - the line-item
@@ -7897,7 +8000,7 @@
         '</div>' +
         (drafts ? '<p class="tiny muted" style="margin:6px 0 0">' + esc(p.name.split(" ")[0]) + ' also has ' + drafts + ' draft entr' + (drafts === 1 ? 'y' : 'ies') +
           ' in this week that ' + (drafts === 1 ? 'is' : 'are') + ' not submitted yet - not shown here.</p>' : '') +
-        '<div class="sheet-body">' + dates.map(d => approverDayHTML(p, d)).join("") + '</div></div>';
+        '<div class="sheet-body">' + dates.map(d => approverDayHTML(p, d)).join("") + '</div>';
     }
     function approverDayHTML(p, date) {
       const rows = entriesOnDate(p.id, date).filter(r => r.status !== "draft");
@@ -8205,7 +8308,7 @@
     }
 
     function showClaimDetail(id) {
-      const c = CLAIMS.find(x => x.id === id); if (!c) return;
+      const c = CLAIMS.find(x => x.id === id); if (!c || !claimVisible(c)) return;
       const tot = sum(c.lines.map(l => l.amount)), rejected = c.status === "rejected";
       modal('<h3 id="claimDetailMark" data-id="' + esc(c.id) + '">Expense claim - ' + esc(person(c.who).name) + '</h3>' +
         '<table><tbody>' +
@@ -8242,45 +8345,158 @@
 
     /* -------------------------  FIRM TIME  --------------------------- */
     /* -------------------------  ALL TIMESHEETS (Partners)  ---------------------------
-       Every submitted timesheet day of the organization, whatever its status and
-       whoever its AM is. Read-only: the AM keeps approving (a Partner can still
-       open a day and act, as before - no second approval stage). Partners read
+       All employees (default): submitted timesheets only, one line per employee per
+       date. One employee selected: every date - submitted timesheet, else draft,
+       else what attendance, leave and the holiday calendar say about the day
+       (worked out for display only - nothing is written). Read-only: the AM keeps
+       approving (a Partner can still open a day and act, as before - no second
+       approval stage). Partners read
        every row because timesheet_entries_select allows auth_profile_visible(),
        which is true for every profile when auth_rank() >= 90 (028/036). */
     const TSD_DEFAULT_FROM = () => addDays(TODAY, -30);
+    const TSD_PAGE = 500;
     let TSD = { status: "all", emp: "all", am: "all", from: null, to: null };
-    function setTSD(k, v) { TSD[k] = v || (k === "from" || k === "to" ? null : "all"); render(); }
-    const TSD_STATUS = { pending: "Pending AM approval", resubmitted: "Pending (resubmitted)", approved: "Approved", queried: "Rejected / query raised" };
+    let tsdShown = TSD_PAGE;
+    function setTSD(k, v) { TSD[k] = v || (k === "from" || k === "to" ? null : "all"); tsdShown = TSD_PAGE; render(); }
+    function showMoreTSD() { tsdShown += TSD_PAGE; render(); }
+    const TSD_STATUS = {
+      pending: "Pending AM Approval", resubmitted: "Pending (resubmitted)", approved: "Approved", queried: "Rejected / query raised", rejected: "Rejected", draft: "Draft",
+      not_submitted: "Timesheet Not Submitted", absent: "Absent", on_leave: "On Leave", holiday: "Holiday", weekly_off: "Weekly Off", not_marked: "Not marked yet"
+    };
+    const TSD_TAG = { ...DAY_STATUS_TAG, draft: "", not_submitted: "warn", absent: "bad", on_leave: "info", holiday: "info", weekly_off: "info", not_marked: "" };
+    /* Submitted entry / day status -> tab. Drafts and attendance lines are listed under All only. */
+    const TSD_BUCKET = { pending: "pending", resubmitted: "pending", approved: "approved", queried: "rejected", rejected: "rejected" };
+    const tsdFrom = () => TSD.from || TSD_DEFAULT_FROM(), tsdTo = () => TSD.to || TODAY;
+
+    /* Dates of the range on which the selected employee punched in. Punches are
+       loaded for TODAY only at boot, so these are read on demand, for that one
+       employee; All employees needs no attendance and reads none. Until
+       it has arrived no attendance line is shown: a day must never look Absent
+       just because its punches are not here yet. */
+    let TSD_ATT = { key: null, days: [], ready: false, error: null };
+    let _tsdAttRun = 0;
+    const tsdAttKey = () => [ORG_ID, me, TSD.emp, tsdFrom(), tsdTo()].join("|");
+    async function fetchTsdPunchDays(who, from, to) {
+      const days = new Set();
+      for (let at = 0; ; at += 1000) {
+        const { data, error } = await supabase.from("attendance_punches").select("punch_date")
+          .eq("organization_id", ORG_ID).eq("profile_id", who).eq("punch_type", "in").gte("punch_date", from).lte("punch_date", to)
+          .order("punch_date").order("id").range(at, at + 999);
+        if (error) throw error;
+        data.forEach(p => days.add(p.punch_date));
+        if (data.length < 1000) return [...days].sort();
+      }
+    }
+    function ensureTsdAttendance() { if (TSD.emp !== "all" && TSD_ATT.key !== tsdAttKey()) loadTsdAttendance(); }
+    async function loadTsdAttendance() {
+      const key = tsdAttKey(), run = ++_tsdAttRun;
+      TSD_ATT = { key, days: [], ready: false, error: null };
+      let next;
+      try { next = { key, days: await fetchTsdPunchDays(TSD.emp, tsdFrom(), tsdTo()), ready: true, error: null }; }
+      catch (err) { next = { key, days: [], ready: false, error: (err && err.message) || String(err) }; }
+      if (run !== _tsdAttRun) return;                        // the employee or dates changed meanwhile
+      TSD_ATT = next;
+      tsdRender();
+    }
+    /* Not while a filter or a dialog is in use - drawn when the user is done. */
+    function tsdRender() {
+      if (view !== "timesheets") return;
+      if (liveUiBusy()) LIVE.renderPending = true; else render();
+    }
+    /* Re-read the range already shown, without blanking it (live sync, reopening). */
+    async function refreshTsdAttendance() {
+      if (!TSD_ATT.ready || TSD_ATT.key !== tsdAttKey()) return;
+      const key = TSD_ATT.key, run = ++_tsdAttRun, days = await fetchTsdPunchDays(TSD.emp, tsdFrom(), tsdTo());
+      if (run === _tsdAttRun) TSD_ATT = { key, days, ready: true, error: null };
+    }
+    async function reopenTsdAttendance() {
+      const was = TSD_ATT.days.join();
+      try { await refreshTsdAttendance(); } catch (err) { return console.warn("[DATA] All timesheets: attendance refresh failed", err); }
+      if (TSD_ATT.days.join() !== was) tsdRender();
+    }
+
+    /* A date without a submitted timesheet. Same rules as payroll and 083: a
+       Sunday, holiday or optional Saturday never needs a timesheet, even when
+       worked; full-day leave wins over attendance; a partner's override replaces
+       the punches; a Saturday marked Absent by a partner is an absence. */
+    function tsdAttendanceStatus(date, lv, ov, punched) {
+      const present = ov ? ov.status !== "absent" : punched;
+      const off = isSunday(date) ? { st: "weekly_off", note: "Sunday" }
+        : publicHolidayOn(date) ? { st: "holiday", note: publicHolidayOn(date).name }
+          : isOptionalWorkDay(date) || isSaturdayHoliday(date) ? { st: "weekly_off", note: "Saturday" } : null;
+      if (off) {
+        if (ov && ov.status === "absent" && !lv && off.note === "Saturday" && isOptionalWorkDay(date)) return { st: "absent", note: "Saturday" };
+        return present ? { st: off.st, note: off.note + " · worked" } : off;
+      }
+      if (lv && (lv.part === "full" || !present)) return { st: "on_leave", note: leaveTypeLabel(lv.type) + (lv.part === "full" ? "" : " (half day)") };
+      if (present) return { st: "not_submitted", note: "" };
+      if (date === TODAY && !ov) return { st: "not_marked", note: "" };   // the day is not over
+      return { st: "absent", note: "" };
+    }
+    /* Every date the employee was employed in the range: date -> {st, note}. */
+    function tsdAttendanceDays(p, from, to) {
+      const out = new Map(), last = to < TODAY ? to : TODAY;
+      if (!p.active && !p.left) return out;                  // left on an unknown date
+      const start = p.joined && p.joined > from ? p.joined : from, end = p.left && p.left < last ? p.left : last;
+      if (start > end) return out;
+      const punched = new Set(TSD_ATT.days);
+      const leave = new Map(LEAVE.filter(l => l.who === p.id && l.status === "approved").map(l => [l.date, l]));
+      datesBetween(start, end).forEach(date =>
+        out.set(date, tsdAttendanceStatus(date, leave.get(date), overrideOn(p.id, date), punched.has(date))));
+      return out;
+    }
+    /* All employees: submitted timesheets only. One employee: also their drafts
+       and, for every other date, the attendance line - each date once, a
+       submitted timesheet before a draft before attendance. */
     function allTimesheetDays() {
-      const from = TSD.from || TSD_DEFAULT_FROM(), to = TSD.to || TODAY;
-      const by = new Map();
+      const from = tsdFrom(), to = tsdTo(), one = TSD.emp !== "all";
+      const by = new Map(), drafts = new Map();
       ENTRIES.forEach(x => {
-        if (x.status === "draft") return;
+        if (one && x.who !== TSD.emp) return;
+        const into = TSD_BUCKET[x.status] ? by : one && x.status === "draft" ? drafts : null;
+        if (!into) return;
         const d = dateOf(x);
         if (d < from || d > to) return;
         const k = x.who + "|" + d;
-        (by.get(k) || by.set(k, []).get(k)).push(x);
+        (into.get(k) || into.set(k, []).get(k)).push(x);
       });
-      return [...by.values()].map(rows => {
+      const days = [...by].map(([k, rows]) => {
         const who = rows[0].who, date = dateOf(rows[0]);
         const st = dayApprovalStatus(who, date) || "pending";
         const decided = rows.filter(r => r.decidedBy && (r.status === "approved" || r.status === "queried" || r.status === "rejected"))
           .sort((a, b) => (b.decidedAt || "") < (a.decidedAt || "") ? -1 : 1)[0] || null;
+        const extra = drafts.get(k);                         // time added later, not submitted yet
         return {
           who, date, rows, st, person: person(who), am: assignedApproverOf(who),
+          note: extra ? "+ " + hrs(sum(extra.map(r => +r.hours || 0))) + "h in draft" : "",
           jobs: [...new Set(rows.map(r => r.job))], hours: sum(rows.map(r => +r.hours || 0)),
           decidedBy: decided ? decided.decidedBy : null, decidedAt: decided ? decided.decidedAt : null
         };
       });
+      if (!one) return days;
+      const who = TSD.emp, p = person(who), am = assignedApproverOf(who);
+      const att = TSD_ATT.ready && TSD_ATT.key === tsdAttKey() ? tsdAttendanceDays(p, from, to) : new Map();
+      const line = (date, x) => ({ who, date, rows: [], person: p, am, jobs: [], hours: null, decidedBy: null, decidedAt: null, ...x });
+      drafts.forEach((rows, k) => {
+        if (by.has(k)) return;
+        const date = dateOf(rows[0]), a = att.get(date);
+        days.push(line(date, {
+          st: "draft", jobs: [...new Set(rows.map(r => r.job))], hours: sum(rows.map(r => +r.hours || 0)),
+          note: a && a.st !== "not_submitted" && a.st !== "not_marked" ? TSD_STATUS[a.st] + (a.note ? " · " + a.note : "") : ""
+        }));
+      });
+      att.forEach((a, date) => { const k = who + "|" + date; if (!by.has(k) && !drafts.has(k)) days.push(line(date, a)); });
+      return days;
     }
     VIEWS.timesheets = {
       title: "All timesheets",
-      sub: () => "Every submitted timesheet in the organization · partner view",
+      sub: () => (TSD.emp === "all" ? "Every submitted timesheet in the organization" : "Day by day - timesheets, drafts, attendance and leave") + " · partner view",
       render() {
         if (person(me).role !== "partner") return '<div class="card"><div class="empty">Available to Partners only.</div></div>';
-        const all = allTimesheetDays();
-        const bucket = st => st === "approved" ? "approved" : st === "queried" || st === "rejected" ? "rejected" : "pending";
-        const rows = all.filter(d => (TSD.status === "all" || bucket(d.st) === TSD.status) && (TSD.emp === "all" || d.who === TSD.emp) &&
+        ensureTsdAttendance();
+        const one = TSD.emp !== "all", all = allTimesheetDays();
+        const bucket = st => TSD_BUCKET[st] || null;
+        const rows = all.filter(d => (TSD.status === "all" || bucket(d.st) === TSD.status) && 
           (TSD.am === "all" || (TSD.am === "none" ? !d.am : d.am === TSD.am)))
           .sort((a, b) => b.date.localeCompare(a.date) || a.person.name.localeCompare(b.person.name));
         const count = b => all.filter(d => bucket(d.st) === b).length;
@@ -8289,7 +8505,8 @@
         const sel = (key, opts) => '<select onchange="setTSD(\'' + key + '\',this.value)">' + opts + '</select>';
         const people = PEOPLE.slice().sort((a, b) => a.name.localeCompare(b.name));
         const ams = people.filter(p => rank(p.id) >= MANAGER_RANK && rank(p.id) < RANK.partner);
-        const LIMIT = 500, shown = rows.slice(0, LIMIT);
+        const shown = rows.slice(0, tsdShown);
+        const dash = '<span class="muted">-</span>';
         let h = '<div class="tabbar">' + [["all", "All", all.length], ["pending", "Pending", count("pending")], ["approved", "Approved", count("approved")], ["rejected", "Rejected", count("rejected")]]
           .map(([k, l, n]) => '<button class="tab" ' + (TSD.status === k ? 'aria-current="true"' : '') + ' onclick="setTSD(\'status\',\'' + k + '\')">' + l + ' <span class="count">(' + n + ')</span></button>').join("") + '</div>';
         h += '<div class="card"><div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end">' +
@@ -8298,23 +8515,28 @@
           field("From", '<input type="date" value="' + esc(TSD.from || TSD_DEFAULT_FROM()) + '" max="' + TODAY + '" onchange="setTSD(\'from\',this.value)">') +
           field("To", '<input type="date" value="' + esc(TSD.to || TODAY) + '" max="' + TODAY + '" onchange="setTSD(\'to\',this.value)">') +
           '</div></div>';
+        if (one && TSD_ATT.error) h += '<div class="card" style="border-color:var(--red)"><p class="tiny">Could not load attendance - ' + esc(TSD_ATT.error) +
+          '. Only timesheets and drafts are listed. <button class="text-link" onclick="loadTsdAttendance();render()">Try again</button></p></div>';
+        else if (one && !TSD_ATT.ready) h += '<div class="card"><p class="tiny muted">Loading attendance for these dates...</p></div>';
         h += '<div class="card">' + (shown.length
           ? '<div class="ts-all-scroll"><table class="tiny"><thead><tr><th>Date</th><th>Employee</th><th>Designation</th><th>Assigned AM</th><th>Job codes</th><th class="r">Hours</th>' +
           '<th>Status</th><th>Decided by</th><th>Decision date</th><th></th></tr></thead><tbody>' +
-          shown.map(d => '<tr style="cursor:pointer" onclick="showTimesheetDayDetail(\'' + d.who + '\',\'' + d.date + '\')">' +
+          shown.map(d => (d.rows.length ? '<tr style="cursor:pointer" onclick="showTimesheetDayDetail(\'' + d.who + '\',\'' + d.date + '\')">' : '<tr>') +
             '<td class="num" style="white-space:nowrap">' + esc(weekdayDate(d.date)) + '</td>' +
             '<td class="strong">' + esc(d.person.name) + '</td><td>' + esc(desigName(d.person) || "-") + '</td>' +
             '<td>' + (d.am ? esc(person(d.am).name) : '<span class="muted">-</span>') + '</td>' +
-            '<td>' + d.jobs.map(j => '<span class="code">' + esc(job(j).code) + '</span>').join(" ") + '</td>' +
-            '<td class="r num">' + hrs(d.hours) + 'h</td>' +
-            '<td><span class="tag ' + (DAY_STATUS_TAG[d.st] || "") + '">' + esc(TSD_STATUS[d.st] || d.st) + '</span></td>' +
+            '<td>' + (d.jobs.map(j => '<span class="code">' + esc(job(j).code) + '</span>').join(" ") || dash) + '</td>' +
+            '<td class="r num">' + (d.hours !== null ? hrs(d.hours) + 'h' : dash) + '</td>' +
+            '<td><span class="tag ' + (TSD_TAG[d.st] || "") + '">' + esc(TSD_STATUS[d.st] || d.st) + '</span>' +
+            (d.note ? '<div class="tiny muted">' + esc(d.note) + '</div>' : '') + '</td>' +
             '<td>' + (d.decidedBy ? esc(person(d.decidedBy).name) + ' <span class="muted">· ' + esc(desigName(person(d.decidedBy))) + '</span>' : '<span class="muted">-</span>') + '</td>' +
             '<td class="num">' + (d.decidedAt ? fmtDateTime(d.decidedAt) : '<span class="muted">-</span>') + '</td>' +
-            '<td><button class="btn ghost sm" onclick="event.stopPropagation();showTimesheetDayDetail(\'' + d.who + '\',\'' + d.date + '\')">View</button></td></tr>').join("") +
+            '<td>' + (d.rows.length ? '<button class="btn ghost sm" onclick="event.stopPropagation();showTimesheetDayDetail(\'' + d.who + '\',\'' + d.date + '\')">View</button>' : dash) + '</td></tr>').join("") +
           '</tbody></table></div>' +
-          (rows.length > LIMIT ? '<p class="tiny muted" style="margin-top:8px">Showing the latest ' + LIMIT + ' of ' + rows.length + ' - narrow the dates or pick an employee to see the rest.</p>' : '')
-          : '<div class="empty">No submitted timesheets match these filters.</div>') +
-          '<p class="tiny muted" style="margin-top:8px">View only - the assigned AM approves timesheets. A day is Pending until every entry is decided; Rejected means a query was raised.</p></div>';
+          (rows.length > shown.length ? '<p class="tiny muted" style="margin-top:8px">Showing the latest ' + shown.length + ' of ' + rows.length + '. <button class="text-link" onclick="showMoreTSD()">Show more</button></p>' : '')
+          : '<div class="empty">No ' + (one ? 'records' : 'submitted timesheets') + ' match these filters.</div>') +
+          '<p class="tiny muted" style="margin-top:8px">View only - the assigned AM approves timesheets. A day is Pending until every entry is decided; Rejected means a query was raised. ' +
+          (one ? 'Dates without a submitted timesheet show the draft, attendance, leave or holiday for that day.' : 'Pick an employee to see their drafts, attendance and leave day by day.') + '</p></div>';
         return h;
       }
     };
@@ -9547,7 +9769,7 @@
     }
 
     /* =========================  ACTIONS  ============================= */
-    function go(v) { closeMobileMenu(true); if (v === "salary" && !CAN.viewSalary()) return; jobsFilter = "all"; jobsPartnerFilter = "all"; jobsSearch = ""; if (v === "leave") LEAVE_OPEN_CARDS = new Set(LEAVE_DEFAULT_OPEN); if (v === "approvals") APPROVALS_OPEN_CARDS = new Set(APPROVALS_DEFAULT_OPEN); view = v; window.scrollTo(0, 0); if (v === "salary") loadSalaryMonth(); else render(); if (v === "attendance" || v === "today") refreshAttendanceOverrides(); if (v === "today") refreshBirthDates(); liveOnNavigate(v); }
+    function go(v) { closeMobileMenu(true); if (v === "salary" && !CAN.viewSalary()) return; jobsFilter = "all"; jobsPartnerFilter = "all"; jobsSearch = ""; if (v === "leave") LEAVE_OPEN_CARDS = new Set(LEAVE_DEFAULT_OPEN); if (v === "approvals") { APPROVALS_OPEN_CARDS = approvalsDefaultOpen(); APPROVALS_FOLDED_SHEETS = new Set(); } view = v; window.scrollTo(0, 0); if (v === "salary") loadSalaryMonth(); else render(); if (v === "attendance" || v === "today") refreshAttendanceOverrides(); if (v === "today") refreshBirthDates(); if (v === "mytime") refreshTimesheetDue(); if (v === "timesheets") reopenTsdAttendance(); liveOnNavigate(v); }
     /* Overrides a partner made since login show up when the employee opens
        Attendance / Today or changes the month (RLS: own rows, or visible people). */
     let _ovRefreshing = false;
@@ -9568,7 +9790,14 @@
       if (dateSubmitted(me, date)) return toast(fmtShort(date) + " is already submitted - choose a date that is not submitted yet");
       if (!h || h <= 0) return toast("Enter the hours");
       if (!note) return toast("Say what you did - the approver reads this");
-      const openDay = firstOpenDay(me, week);
+      // From 083 only days the employee was present need time first; absent days
+      // are skipped. Without 083 installed the old Mon-Sat order applies.
+      const due = date >= TS_ATTENDANCE_FROM ? await fetchTimesheetDue(date) : null;
+      if (due) {
+        const first = due.find(d => !d.hasTime && d.date >= week);
+        if (first) return toast("Log " + fmtShort(first.date) + " first - days you were present must be filled in order");
+      }
+      const openDay = due ? null : firstOpenDay(me, week);
       if (day < 6 && openDay !== null && day > openDay && !isSaturdayHoliday(date) && !isOptionalWorkDay(date))
         return toast("Log " + DAY_NAMES[openDay] + " first - working days must be filled in order");
       if (!CAN.exceedJobBudget() && h > jobRemainingHours(jid)) return budgetBlocked(jid, h);
@@ -9632,12 +9861,15 @@
       const nextStatus = CAN.selfCertify() ? "approved" : "pending";
       const { error } = await supabase.from("timesheet_entries")
         .update({ status: nextStatus }).in("id", toSubmit.map(r => r.id));
+      // Earlier present day not submitted (trg_timesheet_submission_order, 083).
+      if (error && /^Please complete your timesheet/.test(error.message || "")) { toast(error.message); return refreshTimesheetDue(); }
       if (error) return toast("Could not submit - " + error.message);
       toSubmit.forEach(r => { if (r.status !== "draft") r.resubmittedAt = new Date().toISOString(); r.status = nextStatus; });
       if (nextStatus === "approved") await reloadLinkedTasks(toSubmit);
       toast(CAN.selfCertify() ? "Certified and recorded"
         : "Sent to " + person(person(me).reportsTo).name);
       render();
+      refreshTimesheetDue();
     }
 
     /* Approving time can mark the named task Done, and undoing can reopen it, in
@@ -14420,6 +14652,8 @@
     const LIVE_GROUPS = {
       people: {
         tables: ["profiles", "companies"],
+        // A new reporting line changes whose expense claims you may read (084).
+        related: p => p.table === "profiles" ? ["claims"] : [],
         state: () => [COMPANIES, PEOPLE, SALARY_HISTORY, MY_SALARY_HISTORY, DESIG_LIST, ORG_PARTNERS, BIRTHDAYS_TODAY],
         known: id => liveHas(PEOPLE, id) || liveHas(COMPANIES, id),
         async fetch() {
@@ -14612,7 +14846,7 @@
       },
       punches: {
         tables: ["attendance_punches"],
-        state: () => [ALL_PUNCHES_TODAY, MY_MONTH],
+        state: () => [ALL_PUNCHES_TODAY, MY_MONTH, TSD_ATT.days],
         // Salary page and My salary count punches for their month.
         related: () => (view === "salary" || MY_PAYSLIP.month) ? ["salarymonth"] : [],
         async fetch() {
@@ -14626,6 +14860,7 @@
             })() : null
           ]);
           liveCheck(tR, mR);
+          if (view === "timesheets") await refreshTsdAttendance();
           return () => {
             ALL_PUNCHES_TODAY = tR.data.map(mapPunch);
             refreshMyPunches();
@@ -14742,6 +14977,7 @@
       leave: ["leaves", "leavecfg", "balanced", "holidays", "holidayworked"],
       approvals: ["entries", "leaves", "claims", "budget", "dayqueries", "nil", "tasks", "tsweeks"],
       firmtime: ["entries", "nil", "halfdays", "jobs", "tasks"],
+      timesheets: ["entries", "dayqueries", "punches", "overrides", "leaves", "holidays", "people"],
       attendance: ["punches", "overrides", "leaves", "holidays", "locations"],
       work: ["tasks", "jobs", "clients"],
       jobs: ["jobs", "tasks", "clients", "budget", "entries", "services", "closures"],
@@ -15294,7 +15530,10 @@
       $("#viewSub").textContent = VIEWS[view].sub();
       $("#views").innerHTML = '<div class="view">' + VIEWS[view].render() + '</div>';
       if (view === "leave") makeCardsCollapsible($("#views .view"), LEAVE_OPEN_CARDS);
-      if (view === "approvals" && approvalsTab === "accepted") makeCardsCollapsible($("#views .view"), APPROVALS_OPEN_CARDS);
+      if (view === "approvals") {
+        makeCardsCollapsible($("#views .view"), APPROVALS_OPEN_CARDS[approvalsTab]);
+        makeSheetsCollapsible($("#views .view"));
+      }
     }
 
     /* Leave page: every card collapses on its header; only "Leave balance" starts
@@ -15303,10 +15542,14 @@
        and its handlers are unchanged, the content is only wrapped. */
     const LEAVE_DEFAULT_OPEN = ["Leave balance", "Apply for leave"];
     let LEAVE_OPEN_CARDS = new Set(LEAVE_DEFAULT_OPEN);
-    /* Approvals → Approved tab: same collapsible cards; Timesheets starts open.
-       go("approvals") resets it. */
-    const APPROVALS_DEFAULT_OPEN = ["Timesheets"];
-    let APPROVALS_OPEN_CARDS = new Set(APPROVALS_DEFAULT_OPEN);
+    /* Approvals: same collapsible cards, each tab with its own open set. Pending
+       and Rejected start with every card open, so nothing waiting is hidden;
+       Approved with Timesheets only. Employee cards start open too, so only the folded ones (profile ids) are
+       kept. go("approvals") resets both. */
+    const APPROVALS_CARDS = ["Your requests", "Timesheets", "Budget increases", "Expense claims", "Leave requests"];
+    const approvalsDefaultOpen = () => ({ pending: new Set(APPROVALS_CARDS), accepted: new Set(["Timesheets"]), rejected: new Set(APPROVALS_CARDS) });
+    let APPROVALS_OPEN_CARDS = approvalsDefaultOpen();
+    let APPROVALS_FOLDED_SHEETS = new Set();
     const CHEVRON_SVG = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
       '<path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     function makeCardsCollapsible(root, openSet) {
@@ -15317,34 +15560,48 @@
         const title = head && head.querySelector("h2");
         if (!head || !title || card.children.length < 2) return;
         const key = title.textContent.trim();
-        const inner = document.createElement("div"); inner.className = "card-body-inner";
-        while (head.nextSibling) inner.appendChild(head.nextSibling);
-        const body = document.createElement("div"); body.className = "card-body";
-        body.appendChild(inner); card.appendChild(body);
-        const chev = document.createElement("span"); chev.className = "card-chev"; chev.innerHTML = CHEVRON_SVG;
-        head.appendChild(chev);
-        card.classList.add("collapsible");
-        const setOpen = open => {
-          card.classList.toggle("collapsed", !open);
-          head.setAttribute("aria-expanded", String(open));
-        };
-        head.setAttribute("role", "button"); head.tabIndex = 0;
-        setOpen(openSet.has(key));
-        const toggle = () => {
-          const open = card.classList.contains("collapsed");
-          if (open) openSet.add(key); else openSet.delete(key);
-          card.classList.add("animating");
-          setOpen(open);
-        };
-        body.addEventListener("transitionend", e => { if (e.target === body) card.classList.remove("animating"); });
-        head.addEventListener("click", e => {
-          if (e.target.closest("button,a,input,select,textarea,label")) return;   // header actions keep working
-          toggle();
-        });
-        head.addEventListener("keydown", e => {
-          if (e.target !== head || (e.key !== "Enter" && e.key !== " ")) return;
-          e.preventDefault(); toggle();
-        });
+        makeCollapsible(card, head, head, openSet.has(key), open => { if (open) openSet.add(key); else openSet.delete(key); });
+      });
+    }
+    /* Approvals → Pending: each employee's card folds on its own header; the
+       header and the summary line under it stay visible. */
+    function makeSheetsCollapsible(root) {
+      if (!root) return;
+      root.querySelectorAll(".sheet[data-sheet]").forEach(sheet => {
+        const key = sheet.dataset.sheet;
+        makeCollapsible(sheet, sheet.querySelector(":scope > .sheet-head"), sheet.querySelector(":scope > .sheet-sum"), !APPROVALS_FOLDED_SHEETS.has(key),
+          open => { if (open) APPROVALS_FOLDED_SHEETS.delete(key); else APPROVALS_FOLDED_SHEETS.add(key); });
+      });
+    }
+    /* Folds everything in `box` after `last` when `head` is clicked (or Enter / Space). */
+    function makeCollapsible(box, head, last, startOpen, onToggle) {
+      const inner = document.createElement("div"); inner.className = "card-body-inner";
+      while (last.nextSibling) inner.appendChild(last.nextSibling);
+      const body = document.createElement("div"); body.className = "card-body";
+      body.appendChild(inner); box.appendChild(body);
+      const chev = document.createElement("span"); chev.className = "card-chev"; chev.innerHTML = CHEVRON_SVG;
+      head.appendChild(chev);
+      box.classList.add("collapsible");
+      const setOpen = open => {
+        box.classList.toggle("collapsed", !open);
+        head.setAttribute("aria-expanded", String(open));
+      };
+      head.setAttribute("role", "button"); head.tabIndex = 0;
+      setOpen(startOpen);
+      const toggle = () => {
+        const open = box.classList.contains("collapsed");
+        onToggle(open);
+        box.classList.add("animating");
+        setOpen(open);
+      };
+      body.addEventListener("transitionend", e => { if (e.target === body) box.classList.remove("animating"); });
+      head.addEventListener("click", e => {
+        if (e.target.closest("button,a,input,select,textarea,label")) return;   // header actions keep working
+        toggle();
+      });
+      head.addEventListener("keydown", e => {
+        if (e.target !== head || (e.key !== "Enter" && e.key !== " ")) return;
+        e.preventDefault(); toggle();
       });
     }
 
